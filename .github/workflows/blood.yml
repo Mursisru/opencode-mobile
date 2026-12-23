@@ -1,0 +1,73 @@
+# Checks the Blood app in blood/: core tests, the Android core and an unsigned iOS simulator build.
+name: Blood
+
+on:
+  pull_request:
+    paths:
+      - blood/**
+      - .github/workflows/blood.yml
+  push:
+    branches: [blood]
+    paths:
+      - blood/**
+      - .github/workflows/blood.yml
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/install-blood.sh linux-x86_64
+      - name: Load
+        run: blood --db "$RUNNER_TEMP/core.db" --no-color load .
+      - name: Test
+        run: blood --db "$RUNNER_TEMP/core.db" --no-color test libs/oc_client/src/*_tests.blood apps/mobile/app/*_tests.blood
+      - name: Build the Android core
+        run: blood --db "$RUNNER_TEMP/core.db" --no-color build opencode_ios.open --cdylib --target android-arm64 -o "$RUNNER_TEMP/libblood_app.so"
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Blood and xcodegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          scripts/install-blood.sh macos-arm64
+          command -v xcodegen || brew install xcodegen
+      - name: Build the core
+        run: SKIP_MOBILE_TESTS=1 apps/mobile/scripts/build-sim.sh ios-sim-arm64
+      - name: Build the app
+        working-directory: blood/apps/mobile
+        run: |
+          xcodegen generate
+          xcodebuild build \
+            -project OpenCodeBlood.xcodeproj \
+            -scheme OpenCodeBlood \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO
