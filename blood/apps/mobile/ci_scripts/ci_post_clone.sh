@@ -4,6 +4,10 @@ set -eu
 
 MOBILE_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 REPO_ROOT="${CI_PRIMARY_REPOSITORY_PATH:-$(CDPATH= cd -- "$MOBILE_ROOT/../.." && pwd)}"
+# In opencode-mobile the app lives under blood/.
+if [ -d "$REPO_ROOT/blood/apps/mobile" ]; then
+  REPO_ROOT="$REPO_ROOT/blood"
+fi
 if [ -d "$REPO_ROOT/apps/mobile" ]; then
   MOBILE_ROOT="$REPO_ROOT/apps/mobile"
 fi
