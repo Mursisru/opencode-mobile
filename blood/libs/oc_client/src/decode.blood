@@ -1,0 +1,535 @@
+/// OpenCode V2 REST response decoders for projects, sessions, messages, catalogs, and prompts.
+namespace oc_client
+
+pub fn decode_server_info(bytes: [u8]) -> Option<ServerInfo> {
+    let .Some(v) = parse_json_bytes(bytes) else { return .None }
+    let version = j_str(v, "version")
+    let hostname = j_str_or(v, "hostname", j_str(v, "name"))
+    let urls = j_str_vec(v, "urls")
+    let tmp_dir = ""
+    if j_obj_get(v, "paths") is .Some(po) {
+        tmp_dir = j_str(po, "tmp")
+    }
+    .Some(ServerInfo { version, hostname, tmp_dir, urls: move urls })
+}
+
+pub fn decode_projects(bytes: [u8]) -> Vec<ProjectInfo> {
+    let out: Vec<ProjectInfo> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        let id = j_str(item, "id")
+        if id.len() == 0u64 { continue }
+        let canonical = j_str(item, "canonical")
+        let name = j_str(item, "name")
+        let repository = j_str(item, "repository")
+        let icon_color = ""
+        let icon_override = ""
+        let icon_url = ""
+        if j_obj_get(item, "icon") is .Some(ic) {
+            icon_color = j_str(ic, "color")
+            icon_override = j_str(ic, "override")
+            icon_url = j_str(ic, "url")
+        }
+        out.push(ProjectInfo { id, canonical, name, repository, icon_color, icon_override, icon_url })
+    }
+    out
+}
+
+pub fn decode_session_value(item: std.json.Value, allow_archived: bool) -> Option<SessionInfo> {
+    let id = j_str(item, "id")
+    if id.len() == 0u64 { return .None }
+    let parent_id = j_str(item, "parentID")
+    let created_ms = 0u64
+    let updated_ms = 0u64
+    let busy_ms = 0u64
+    let idle_ms = 0u64
+    let viewed_ms = 0u64
+    let archived_ms = 0u64
+    if j_obj_get(item, "time") is .Some(t) {
+        archived_ms = j_u64(t, "archived")
+        if !allow_archived && archived_ms > 0u64 { return .None }
+        created_ms = j_u64(t, "created")
+        updated_ms = j_u64(t, "updated")
+        busy_ms = j_u64(t, "busy")
+        idle_ms = j_u64(t, "idle")
+        viewed_ms = j_u64(t, "viewed")
+    }
+    let directory = ""
+    if j_obj_get(item, "location") is .Some(loc) {
+        directory = j_str(loc, "directory")
+    }
+    if directory.len() == 0u64 { directory = j_str(item, "directory") }
+    let model_provider = ""
+    let model_id = ""
+    let model_variant = j_str(item, "variant")
+    if j_obj_get(item, "model") is .Some(m) {
+        model_provider = j_str(m, "providerID")
+        model_id = j_str_or(m, "id", j_str(m, "modelID"))
+        let mv = j_str(m, "variant")
+        if model_variant.len() == 0u64 { model_variant = mv }
+    }
+    let revert_message_id = ""
+    if j_obj_get(item, "revert") is .Some(rv) {
+        revert_message_id = j_str(rv, "messageID")
+    }
+    let active = j_bool(item, "active") || j_bool(item, "running")
+        || (if item.get_view("status") is .Some(sv) { j_value_status_running(sv) } else { false })
+        || (if item.get_view("state") is .Some(sv) { j_value_status_running(sv) } else { false })
+    .Some(SessionInfo {
+        id
+        parent_id
+        project_id: j_str(item, "projectID")
+        title: j_str_or(item, "title", "Untitled session")
+        directory
+        created_ms
+        updated_ms
+        busy_ms
+        idle_ms
+        viewed_ms
+        archived_ms
+        active
+        outcome: j_str(item, "outcome")
+        agent: j_str(item, "agent")
+        model_provider
+        model_id
+        model_variant
+        revert_message_id
+    })
+}
+
+pub fn decode_session_one(bytes: [u8], allow_archived: bool) -> Option<SessionInfo> {
+    let .Some(root) = parse_json_bytes(bytes) else { return .None }
+    decode_session_value(j_unwrap_data(root), allow_archived)
+}
+
+pub fn decode_sessions(bytes: [u8], options: SessionDecodeOptions) -> Vec<SessionInfo> {
+    let out: Vec<SessionInfo> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        if decode_session_value(item, options.allow_archived) is .Some(s) {
+            if !options.include_children && s.parent_id.len() > 0u64 { continue }
+            out.push(move s)
+        }
+    }
+    out
+}
+
+pub fn decode_active_ids(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let data = j_unwrap_data(root)
+    match data {
+        .Object { keys, .. } => {
+            for i in 0u64..keys.len() { out.push(keys[i].clone()) }
+        }
+        .List { items } => {
+            for i in 0u64..items.len() {
+                if items[i].as_str() is .Some(s) { out.push(s) }
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => {}
+    }
+    out
+}
+
+pub fn summarize_tool_detail(input: std.json.Value) -> str {
+    let cmd = j_str(input, "command")
+    if cmd.len() > 0u64 { return cmd }
+    let fp = j_str_or(input, "filePath", j_str_or(input, "path", j_str(input, "file")))
+    if fp.len() > 0u64 { return basename(fp) }
+    let pat = j_str_or(input, "pattern", j_str(input, "query"))
+    if pat.len() > 0u64 { return pat }
+    let url = j_str(input, "url")
+    if url.len() > 0u64 { return url }
+    j_str(input, "description")
+}
+
+pub fn extract_tool_output(state: std.json.Value) -> str {
+    if j_obj_get(state, "content") is .Some(content) {
+        if content.is_array() {
+            let out = ""
+            for i in 0u64..content.len() {
+                let .Some(part) = content.at_view(i) else { continue }
+                if j_str(part, "type") == "text" {
+                    let t = j_str(part, "text")
+                    if t.len() > 0u64 {
+                        if out.len() > 0u64 { out.push("\n") }
+                        out.push(t)
+                    }
+                }
+            }
+            if out.len() > 0u64 { return out }
+        }
+    }
+    j_str(state, "output")
+}
+
+priv fn uri_basename(raw: str) -> str {
+    let end = raw.len()
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == '?' || b == '#' { end = i; break }
+    }
+    let trimmed = raw[0u64..end]
+    let start = 0u64
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '/' || b == '\\' { start = i + 1u64 }
+    }
+    if start < trimmed.len() { trimmed[start..trimmed.len()].clone() } else { trimmed.clone() }
+}
+
+priv fn has_image_ext(raw: str) -> bool {
+    let lower = raw.lower()
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+        || lower.ends_with(".gif") || lower.ends_with(".webp") || lower.ends_with(".heic")
+        || lower.ends_with(".heif") || lower.ends_with(".bmp") || lower.ends_with(".tif")
+        || lower.ends_with(".tiff")
+}
+
+/// Builds a `MessageAttachment` from an uploaded `file://` / `media:` / `http(s)://` URI.
+pub fn attachment_from_uri(uri: str) -> MessageAttachment {
+    PromptFile { uri: uri.clone(), name: uri_basename(uri) }.attachment()
+}
+
+pub fn PromptFile.display_name(file: PromptFile) -> str {
+    if file.name.len() > 0u64 { file.name.clone() } else { basename(file.uri) }
+}
+
+pub fn PromptFile.attachment(file: PromptFile) -> MessageAttachment {
+    let name = file.display_name()
+    let is_image = file.uri.lower().starts_with("data:image/") || has_image_ext(name) || has_image_ext(file.uri)
+    MessageAttachment { uri: file.uri.clone(), name, mime: "", data: "", is_image }
+}
+
+priv fn append_user_files(mut out: Vec<MessageAttachment>, arr: std.json.Value, metadata: bool) {
+    if !arr.is_array() { return }
+    for i in 0u64..arr.len() {
+        let .Some(f) = arr.at_view(i) else { continue }
+        if !f.is_object() { continue }
+        // Skip @-mentioned context files (only show user-attached images/files).
+        if j_obj_get(f, "mention") is .Some(m) {
+            if !m.is_null() { continue }
+        }
+        let uri = j_str(f, "uri")
+        if uri.len() == 0u64 {
+            if j_obj_get(f, "source") is .Some(src) {
+                uri = j_str(src, "uri")
+            }
+        }
+        if metadata && uri.len() == 0u64 {
+            uri = j_str(f, "path")
+            if uri.starts_with("/") { uri = "file://$uri" }
+        }
+        let name = j_str(f, "name")
+        if name.len() == 0u64 { name = uri_basename(uri) } else { name = basename(name) }
+        if metadata {
+            let duplicate = for file in out {
+                if (uri.len() > 0u64 && file.uri == uri) || (name.len() > 0u64 && file.name == name) { break true }
+            } else { false }
+            if duplicate { continue }
+        }
+        let mime = j_str(f, "mime")
+        let data = j_str(f, "data")
+        let lower_mime = mime.lower()
+        let is_image = lower_mime.starts_with("image/")
+            || uri.lower().starts_with("data:image/")
+            || has_image_ext(name)
+            || has_image_ext(uri)
+        if uri.len() > 0u64 || data.len() > 0u64 || name.len() > 0u64 {
+            out.push(MessageAttachment { uri, name, mime, data, is_image })
+        }
+    }
+}
+
+priv fn decode_tool_part(p: std.json.Value) -> ToolPart {
+    let tid = j_str(p, "id")
+    let tname = j_str(p, "name")
+    let tstatus = "completed"
+    let tdetail = ""
+    let tfile = ""
+    let tinput = ""
+    let toutput = ""
+    let terror = ""
+    let tdiff = ""
+    let tadd = 0u64
+    let tdel = 0u64
+    let has_exit = false
+    let exit_code = 0i64
+    let is_created = tname == "write"
+    let child_sid = ""
+    if j_obj_get(p, "state") is .Some(st) {
+        tstatus = j_str_or(st, "status", "completed")
+        if j_obj_get(st, "input") is .Some(inp) {
+            tdetail = summarize_tool_detail(inp)
+            tfile = j_str_or(inp, "filePath", j_str_or(inp, "path", j_str(inp, "file")))
+            tinput = inp.encode()
+        }
+        toutput = extract_tool_output(st)
+        terror = extract_error_text(st, "error")
+        if j_obj_get(st, "metadata") is .Some(md) {
+            child_sid = j_str_or(md, "sessionID", j_str(md, "childSessionID"))
+            if j_i64_opt(md, "exit") is .Some(ec) {
+                has_exit = true
+                exit_code = ec
+            } else if j_i64_opt(md, "exitCode") is .Some(ec) {
+                has_exit = true
+                exit_code = ec
+            }
+            tadd = j_u64(md, "additions")
+            tdel = j_u64(md, "deletions")
+            tdiff = j_str_or(md, "diff", j_str(md, "patch"))
+            if j_obj_get(md, "filediff") is .Some(fd) {
+                tadd = j_u64(fd, "additions")
+                tdel = j_u64(fd, "deletions")
+                if tdiff.len() == 0u64 { tdiff = j_str(fd, "patch") }
+            }
+            if j_obj_get(md, "diffs") is .Some(dfs) {
+                if dfs.is_array() && dfs.len() > 0u64 {
+                    if dfs.at_view(0u64) is .Some(d0) {
+                        if tadd == 0u64 && tdel == 0u64 {
+                            tadd = j_u64(d0, "additions")
+                            tdel = j_u64(d0, "deletions")
+                        }
+                        if tdiff.len() == 0u64 { tdiff = j_str_or(d0, "patch", j_str(d0, "diff")) }
+                        if tfile.len() == 0u64 { tfile = j_str(d0, "file") }
+                        if j_str(d0, "status") == "added" { is_created = true }
+                    }
+                }
+            }
+        }
+    }
+    ToolPart {
+        id: tid, name: tname, status: tstatus, detail: tdetail,
+        file_path: tfile, input_json: tinput, output: toutput, error: terror,
+        diff: tdiff, additions: tadd, deletions: tdel,
+        has_exit, exit_code, is_created, child_session_id: child_sid
+    }
+}
+
+/// Decodes `GET /api/session/{id}/message?order=desc` and reverses into oldest-first order.
+pub fn decode_messages(bytes: [u8]) -> Vec<MessageItem> {
+    let rev: Vec<MessageItem> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return rev }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return rev }
+    for i in 0u64..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        let id = j_str(item, "id")
+        let kind = j_str(item, "type")
+        if kind == "user" {
+            let text = j_str(item, "text")
+            let files: Vec<MessageAttachment> = []
+            if item.get_view("files") is .Some(arr) { append_user_files(mut files, arr, false) }
+            if item.get_view("metadata") is .Some(meta) {
+                if meta.get_view("attachments") is .Some(arr) { append_user_files(mut files, arr, true) }
+                let disp = j_str(meta, "displayText")
+                if disp.len() > 0u64 { text = disp }
+            }
+            if text.len() > 0u64 || files.len() > 0u64 {
+                rev.push(MessageItem { id, kind: "user", text, files: move files })
+            }
+        } else if kind == "assistant" {
+            let text = ""
+            let tools: Vec<ToolPart> = []
+            if j_obj_get(item, "content") is .Some(parts) {
+                if parts.is_array() {
+                    for pi in 0u64..parts.len() {
+                        let .Some(p) = parts.at_view(pi) else { continue }
+                        let pt = j_str(p, "type")
+                        if pt == "text" {
+                            let t = j_str(p, "text")
+                            if t.len() > 0u64 {
+                                if text.len() > 0u64 { text.push("\n\n") }
+                                text.push(t)
+                            }
+                        } else if pt == "tool" {
+                            tools.push(decode_tool_part(p))
+                        }
+                    }
+                }
+            }
+            let err_msg = ""
+            if j_obj_get(item, "error") is .Some(err) {
+                err_msg = j_str_or(err, "message", j_str(err, "type"))
+            }
+            let mid_str = ""
+            let mvar_str = ""
+            if j_obj_get(item, "model") is .Some(mm) {
+                mid_str = j_str_or(mm, "id", j_str(mm, "modelID"))
+                mvar_str = j_str(mm, "variant")
+            }
+            if text.len() > 0u64 || tools.len() > 0u64 || err_msg.len() > 0u64 {
+                rev.push(MessageItem {
+                    id, kind: "assistant", text, tools: move tools, error_message: err_msg,
+                    model_id: mid_str, model_variant: mvar_str
+                })
+            }
+        } else if kind == "shell" {
+            let cmd = j_str(item, "command")
+            let st = j_str(item, "status")
+            let out_txt = ""
+            if j_obj_get(item, "output") is .Some(o) { out_txt = j_str(o, "output") }
+            rev.push(MessageItem {
+                id, kind: "shell", text: out_txt, streaming: st == "running",
+                shell_command: cmd, shell_status: st
+            })
+        } else if kind == "compaction" {
+            rev.push(MessageItem { id, kind: "compaction", text: "Context compacted" })
+        } else if kind == "idle" {
+            let outcome = j_str(item, "outcome")
+            if outcome == "failed" {
+                let err_msg = ""
+                if j_obj_get(item, "error") is .Some(err) {
+                    err_msg = j_str_or(err, "message", j_str(err, "type"))
+                }
+                if err_msg.len() == 0u64 { err_msg = "Run failed" }
+                rev.push(MessageItem { id, kind: "error", error_message: err_msg })
+            } else if outcome == "interrupted" {
+                rev.push(MessageItem { id, kind: "error", error_message: "Stopped" })
+            }
+        }
+    }
+    rev.reverse()
+    rev
+}
+
+pub fn decode_models(bytes: [u8]) -> Vec<ModelOption> {
+    let out: Vec<ModelOption> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(m) = arr.at_view(i) else { continue }
+        let enabled = j_bool(m, "enabled")
+        let status = j_str(m, "status")
+        if !enabled || (status.len() > 0u64 && status != "active") { continue }
+        let id = j_str_or(m, "modelID", j_str(m, "id"))
+        let provider_id = j_str(m, "providerID")
+        let canonical = j_str(m, "canonical")
+        let name = j_str_or(m, "name", id)
+        let variants: Vec<str> = []
+        if j_obj_get(m, "variants") is .Some(vs) {
+            if vs.is_array() {
+                for vi in 0u64..vs.len() {
+                    let .Some(vo) = vs.at_view(vi) else { continue }
+                    let vid = j_str(vo, "id")
+                    if vid.len() > 0u64 && vid != "default" { variants.push(vid) }
+                }
+            }
+        }
+        if id.len() > 0u64 {
+            let sn = model_short_name(name, id, provider_id)
+            let pt = provider_display_title(provider_id)
+            out.push(ModelOption {
+                id, provider_id, canonical_provider: canonical, name,
+                short_name: sn, provider_title: pt, variants: sort_variants(variants)
+            })
+        }
+    }
+    out
+}
+
+pub fn decode_agents(bytes: [u8]) -> Vec<AgentOption> {
+    let out: Vec<AgentOption> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(a) = arr.at_view(i) else { continue }
+        if j_bool(a, "hidden") { continue }
+        let mode = j_str_or(a, "mode", "subagent")
+        if mode != "primary" && mode != "all" { continue }
+        let name = j_str(a, "name")
+        let id = j_str_or(a, "id", name)
+        let desc = j_str(a, "description")
+        if id.len() > 0u64 { out.push(AgentOption { id, name, description: desc, mode }) }
+    }
+    out
+}
+
+/// Extracts a tool/event error from either a plain JSON string or a structured `{type, message}` object.
+pub fn extract_error_text(obj: std.json.Value, key: str) -> str {
+    let plain = j_str(obj, key)
+    if plain.len() > 0u64 { return plain }
+    if j_obj_get(obj, key) is .Some(eo) {
+        let msg = j_str(eo, "message")
+        if msg.len() > 0u64 { return msg }
+        return j_str(eo, "type")
+    }
+    ""
+}
+
+pub fn decode_permissions(bytes: [u8]) -> Vec<PermissionReq> {
+    let out: Vec<PermissionReq> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(p) = arr.at_view(i) else { continue }
+        let id = j_str(p, "id")
+        let session_id = j_str(p, "sessionID")
+        let action = j_str_or(p, "action", j_str(p, "title"))
+        let resources = j_str_vec(p, "resources")
+        let save = j_str_vec(p, "save")
+        let message = j_str(p, "message")
+        if id.len() > 0u64 {
+            out.push(PermissionReq { id, session_id, action, resources: move resources, save: move save, message })
+        }
+    }
+    out
+}
+
+pub fn decode_forms(bytes: [u8]) -> Vec<FormReq> {
+    let out: Vec<FormReq> = []
+    let .Some(root) = parse_json_bytes(bytes) else { return out }
+    let arr = if root.is_array() { root } else { j_unwrap_data(root) }
+    if !arr.is_array() { return out }
+    for i in 0u64..arr.len() {
+        let .Some(f) = arr.at_view(i) else { continue }
+        let id = j_str(f, "id")
+        let sid = j_str(f, "sessionID")
+        let title = j_str_or(f, "title", "Question")
+        if id.len() == 0u64 || sid == "global" { continue }
+        let fields: Vec<FormField> = []
+        if j_obj_get(f, "fields") is .Some(fa) {
+            if fa.is_array() {
+                for fi in 0u64..fa.len() {
+                    let .Some(fo) = fa.at_view(fi) else { continue }
+                    let key = j_str(fo, "key")
+                    if key.len() == 0u64 { continue }
+                    let ftype = j_str_or(fo, "type", "string")
+                    let ftitle = j_str(fo, "title")
+                    let fdesc = j_str(fo, "description")
+                    let req = j_bool(fo, "required")
+                    let opts: Vec<FormOption> = []
+                    if j_obj_get(fo, "options") is .Some(oa) {
+                        if oa.is_array() {
+                            for oi in 0u64..oa.len() {
+                                let .Some(oo) = oa.at_view(oi) else { continue }
+                                let ov = j_str(oo, "value")
+                                let ol = j_str_or(oo, "label", ov)
+                                let od = j_str(oo, "description")
+                                if ov.len() > 0u64 {
+                                    opts.push(FormOption { value: ov, label: ol, description: od })
+                                }
+                            }
+                        }
+                    }
+                    fields.push(FormField {
+                        key, field_type: ftype, title: ftitle, description: fdesc,
+                        options: move opts, required: req
+                    })
+                }
+            }
+        }
+        out.push(FormReq { id, session_id: sid, title, fields: move fields })
+    }
+    out
+}

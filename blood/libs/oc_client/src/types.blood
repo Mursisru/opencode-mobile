@@ -1,0 +1,276 @@
+namespace oc_client
+
+/// Project metadata returned by `GET /api/project`.
+@derive(std.Json)
+pub struct ProjectInfo {
+    id: str = ""
+    canonical: str = ""
+    name: str = ""
+    repository: str = ""
+    icon_color: str = ""
+    icon_override: str = ""
+    icon_url: str = ""
+}
+
+/// Core OpenCode V2 session record returned by `GET /api/session`.
+/// Client-local flags (pin, hide, mute, drafts, icon enrichment) stay in each frontend.
+@derive(std.Json)
+pub struct SessionInfo {
+    id: str = ""
+    parent_id: str = ""
+    project_id: str = ""
+    title: str = ""
+    directory: str = ""
+    created_ms: u64 = 0u64
+    updated_ms: u64 = 0u64
+    busy_ms: u64 = 0u64
+    idle_ms: u64 = 0u64
+    viewed_ms: u64 = 0u64
+    archived_ms: u64 = 0u64
+    active: bool = false
+    outcome: str = ""
+    agent: str = ""
+    model_provider: str = ""
+    model_id: str = ""
+    model_variant: str = ""
+    revert_message_id: str = ""
+}
+
+/// Server metadata returned by `GET /api/info`.
+@derive(std.Json)
+pub struct ServerInfo {
+    version: str = ""
+    hostname: str = ""
+    tmp_dir: str = ""
+    urls: Vec<str> = []
+}
+
+/// Single tool invocation inside an assistant transcript message.
+@derive(std.Json)
+pub struct ToolPart {
+    id: str = ""
+    name: str = ""
+    status: str = ""
+    detail: str = ""
+    file_path: str = ""
+    input_json: str = ""
+    output: str = ""
+    error: str = ""
+    diff: str = ""
+    additions: u64 = 0u64
+    deletions: u64 = 0u64
+    has_exit: bool = false
+    exit_code: i64 = 0i64
+    is_created: bool = false
+    child_session_id: str = ""
+}
+
+/// Chronological transcript item decoded from `GET /api/session/{id}/message`.
+/// User-attached file or image on a prompt message.
+@derive(std.Json)
+pub struct MessageAttachment {
+    uri: str = ""
+    name: str = ""
+    mime: str = ""
+    data: str = ""
+    is_image: bool = false
+}
+
+@derive(std.Json)
+pub struct MessageItem {
+    id: str = ""
+    kind: str = ""
+    text: str = ""
+    files: Vec<MessageAttachment> = []
+    tools: Vec<ToolPart> = []
+    error_message: str = ""
+    streaming: bool = false
+    shell_command: str = ""
+    shell_status: str = ""
+    model_id: str = ""
+    model_variant: str = ""
+}
+
+/// Pending permission request returned by `GET /api/permission/request`.
+@derive(std.Json)
+pub struct PermissionReq {
+    id: str = ""
+    session_id: str = ""
+    action: str = ""
+    resources: Vec<str> = []
+    save: Vec<str> = []
+    message: str = ""
+}
+
+/// Single selectable option inside a pending form field.
+@derive(std.Json)
+pub struct FormOption {
+    value: str = ""
+    label: str = ""
+    description: str = ""
+}
+
+/// Single input field inside a pending form request.
+@derive(std.Json)
+pub struct FormField {
+    key: str = ""
+    field_type: str = ""
+    title: str = ""
+    description: str = ""
+    options: Vec<FormOption> = []
+    required: bool = false
+}
+
+/// Pending interactive form returned by `GET /api/form`.
+@derive(std.Json)
+pub struct FormReq {
+    id: str = ""
+    session_id: str = ""
+    title: str = ""
+    fields: Vec<FormField> = []
+}
+
+/// Selectable model entry decoded from `GET /api/model`.
+@derive(std.Json)
+pub struct ModelOption {
+    id: str = ""
+    provider_id: str = ""
+    canonical_provider: str = ""
+    name: str = ""
+    short_name: str = ""
+    provider_title: str = ""
+    variants: Vec<str> = []
+}
+
+/// Selectable primary agent entry decoded from `GET /api/agent`.
+@derive(std.Json)
+pub struct AgentOption {
+    id: str = ""
+    name: str = ""
+    description: str = ""
+    mode: str = ""
+}
+
+/// File attachment descriptor for prompt submission.
+@derive(std.Json)
+pub struct PromptFile {
+    uri: str = ""
+    name: str = ""
+}
+
+/// Raw Server-Sent Event frame emitted by `SseDecoder`.
+@derive(std.Eq, std.Show)
+pub struct SseFrame {
+    event: str = ""
+    data: str = ""
+    id: str = ""
+}
+
+/// Options for `decode_sessions`.
+@derive(Copy)
+pub struct SessionDecodeOptions {
+    allow_archived: bool = false
+    include_children: bool = false
+}
+
+/// Optional fields for `encode_create_session_full`.
+pub struct CreateSessionOptions {
+    title: str = ""
+    directory: str = ""
+    agent: str = ""
+    provider_id: str = ""
+    model_id: str = ""
+    variant: str = ""
+}
+
+/// SSE transport connection status update delivered to `apply_sse_status`.
+pub enum SseStatus {
+    Connected
+    Disconnected { has_server: bool, error: str }
+}
+
+/// Outcome of a single SSE stream attempt, used to compute reconnect backoff.
+@derive(Copy, std.Eq, std.Show)
+pub enum SseOutcome {
+    Healthy
+    Degraded
+    Transient
+    Terminal
+}
+
+/// Typed OpenCode V2 event decoded from an SSE payload.
+pub enum WireEvent {
+    ServerConnected
+    SessionExecutionStarted { session_id: str }
+    SessionExecutionEnded { session_id: str, outcome: str, reason: str }
+    SessionTextDelta { session_id: str, message_id: str, ordinal: i64, delta: str }
+    SessionTextEnded { session_id: str, message_id: str, ordinal: i64, text: str }
+    SessionReasoningDelta { session_id: str, message_id: str, ordinal: i64, delta: str }
+    SessionReasoningEnded { session_id: str, message_id: str, ordinal: i64, text: str }
+    SessionTool { session_id: str, message_id: str, tool_id: str, name: str, phase: str, detail: str, input_json: str, output: str = "", error: str = "" }
+    SessionRenamed { session_id: str, title: str }
+    SessionListChanged { session_id: str }
+    SessionMessageChanged { session_id: str }
+    PermissionChanged { session_id: str }
+    FormChanged { session_id: str }
+    ProjectUpdated
+    Unknown
+}
+
+/// Transport effect returned by the pure client reducer.
+pub enum ClientEffect {
+    Http { tag: str, method: str, path: str, body: str, session_id: str, target_id: str }
+    SseConnect { path: str }
+    SseDisconnect
+}
+
+/// Configuration knobs for `ClientState` pagination defaults.
+@derive(Copy)
+pub struct ClientConfig {
+    sessions_limit: u64 = 50u64
+    messages_limit: u64 = 80u64
+}
+
+/// Transport-agnostic OpenCode V2 client protocol state.
+pub struct ClientState {
+    config: ClientConfig = ClientConfig {}
+    connecting: bool = false
+    connected: bool = false
+    sse_connected: bool = false
+    has_connected_sse: bool = false
+    connection_status: str = ""
+    error_banner: str = ""
+    loading_sessions: bool = false
+    loading_messages: bool = false
+    loading_archived: bool = false
+    search_query: str = ""
+    active_session_id: str = ""
+    active_text_message_id: str = ""
+    active_text_ordinal: i64 = -1i64
+    default_directory: str = ""
+    draft_directory: str = ""
+    server_version: str = ""
+    server_hostname: str = ""
+    server_urls: Vec<str> = []
+    server_tmp_dir: str = ""
+    projects: Vec<ProjectInfo> = []
+    sessions: Vec<SessionInfo> = []
+    archived_sessions: Vec<SessionInfo> = []
+    running_ids: Vec<str> = []
+    messages: Vec<MessageItem> = []
+    models: Vec<ModelOption> = []
+    agents: Vec<AgentOption> = []
+    permissions: Vec<PermissionReq> = []
+    forms: Vec<FormReq> = []
+}
+
+/// Result of stepping `ClientState` with an HTTP response or SSE event.
+pub struct ReduceResult {
+    changed: bool = false
+    effects: Vec<ClientEffect> = []
+    server_info_updated: bool = false
+    location_updated: bool = false
+    unread_session_id: str = ""
+    auto_prompt_session_id: str = ""
+    auto_prompt_text: str = ""
+}

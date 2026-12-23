@@ -1,0 +1,103 @@
+name: OpenCodeBlood
+options:
+  bundleIdPrefix: ai.opencode
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SDKROOT: iphoneos
+    ARCHS: arm64
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    CLANG_ENABLE_OBJC_ARC: YES
+    GCC_C_LANGUAGE_STANDARD: c23
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  OpenCodeBlood:
+    type: application
+    platform: iOS
+    sources:
+      - path: ios
+      - path: resources/Assets.xcassets
+      - path: resources/ProviderIcons.xcassets
+      - path: resources/AppIcon.icon
+    info:
+      path: ios/Info.plist
+      properties:
+        CFBundleDisplayName: OpenCode Blood
+        CFBundleShortVersionString: "5.6.6"
+        CFBundleVersion: "1"
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: "Scan QR codes to pair with your OpenCode server and attach photos."
+        NSMicrophoneUsageDescription: "Dictate messages on device into OpenCode sessions."
+        NSPhotoLibraryUsageDescription: "Attach photos from your library to OpenCode sessions."
+        NSLocalNetworkUsageDescription: "Connect to OpenCode servers running on your local network."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.opencode.blood-ios
+            CFBundleURLSchemes:
+              - opencode
+              - opencode-ios
+              - opencode-blood
+    settings:
+      base:
+        PRODUCT_NAME: OpenCodeBlood
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: ai.opencode.mobilecode
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_DEBUG_DYLIB: NO
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/target/$(PLATFORM_NAME)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "$(SRCROOT)/target/$(PLATFORM_NAME)/libBloodApp.a"
+          - "-framework UIKit"
+          - "-framework Foundation"
+          - "-framework QuartzCore"
+          - "-framework Metal"
+          - "-framework Security"
+          - "-framework AVFoundation"
+          - "-framework Speech"
+          - "-framework Vision"
+          - "-framework CoreMedia"
+          - "-framework CoreVideo"
+          - "-framework ImageIO"
+          - "-framework PhotosUI"
+          - "-framework UniformTypeIdentifiers"
+  OpenCodeBloodUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: uitests
+    dependencies:
+      - target: OpenCodeBlood
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.opencode.mobilecode.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: OpenCodeBlood
+        CODE_SIGNING_ALLOWED: NO
+schemes:
+  OpenCodeBlood:
+    build:
+      targets:
+        OpenCodeBlood: all
+        OpenCodeBloodUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - OpenCodeBloodUITests
+    archive:
+      config: Release

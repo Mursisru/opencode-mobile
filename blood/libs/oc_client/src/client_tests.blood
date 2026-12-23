@@ -1,0 +1,360 @@
+namespace oc_client
+
+test "paths: validates ids, builds V2 paths, and encodes RFC 3986 components" {
+    assert is_valid_id("ses_abc-123")
+    assert !is_valid_id("")
+    assert !is_valid_id("..")
+    assert !is_valid_id("ses_a/b")
+    assert !is_valid_id("ses_a.b")
+    assert !is_valid_id("ses_a?x=1")
+
+    assert sessions_path(80u64) == "/api/session?limit=80&parentID=null&archived=false&order=desc"
+    assert sessions_archived_path(80u64) == "/api/session?limit=80&parentID=null&archived=true&order=desc"
+    assert sessions_search_path(50u64, "  hello world  ") == "/api/session?parentID=null&archived=false&limit=50&search=hello%20world"
+    assert sessions_search_path(50u64, "a+b/c=d&e#f !*'()~_-.") == "/api/session?parentID=null&archived=false&limit=50&search=a%2Bb%2Fc%3Dd%26e%23f%20%21%2A%27%28%29~_-."
+    assert sessions_search_path(50u64, "   ") == sessions_path(50u64)
+
+    assert messages_path("ses_1", 60u64) == "/api/session/ses_1/message?limit=60&order=desc"
+    assert messages_path("../bad", 60u64) == ""
+    assert messages_older_path("ses_1", "cur+1/2=", 0u64) == "/api/session/ses_1/message?limit=20&cursor=cur%2B1%2F2%3D"
+    assert messages_older_path("ses_1", "cur", 999u64) == "/api/session/ses_1/message?limit=200&cursor=cur"
+    assert messages_older_path("ses_1", "", 20u64) == ""
+
+    assert interrupt_path("ses_1") == "/api/session/ses_1/interrupt?resume=true"
+    assert permission_reply_path("ses_1", "perm_1") == "/api/session/ses_1/permission/perm_1/reply"
+    assert permission_reply_path("ses_1", "../x") == ""
+    assert form_reply_path("ses_1", "f_1") == "/api/session/ses_1/form/f_1/reply"
+    assert fs_read_path("src/a b.blood", "/repo") == "/api/fs/read/src/a%20b.blood?location%5Bdirectory%5D=%2Frepo"
+    assert fs_read_path("../secret", "/repo") == ""
+    assert fs_read_path("/abs/path", "") == ""
+    assert encode_basic_auth("", "pw\n") == "Basic b3BlbmNvZGU6cHc="
+    assert encode_basic_auth("user", "  ") == ""
+    assert basename("/a/b/c/") == "c"
+    assert basename("/") == ""
+}
+
+test "encode: request bodies match V2 contract and field order" {
+    assert encode_prompt("hello", false, "msg_one") == r#"{"text":"hello","delivery":"steer","id":"msg_one"}"#
+    assert encode_prompt("next", true, "msg_two") == r#"{"text":"next","delivery":"queue","id":"msg_two"}"#
+    let files: Vec<PromptFile> = [PromptFile { uri: "file:///a.txt", name: "a.txt" }]
+    assert encode_prompt_with_files("hi", false, "m1", files) == r#"{"text":"hi","delivery":"steer","id":"m1","files":[{"uri":"file:///a.txt","name":"a.txt"}]}"#
+    assert encode_prompt_uris("m1", "hi", ["", "file:///a.txt"]) == r#"{"id":"m1","text":"hi","files":[{"uri":"file:///a.txt","name":"a.txt"}]}"#
+    assert encode_prompt_uris("m1", "hi", []) == r#"{"id":"m1","text":"hi"}"#
+    assert encode_create_session("") == "{}"
+    assert encode_create_session("/work") == r#"{"location":{"directory":"/work"}}"#
+    assert encode_rename_session("New title") == r#"{"title":"New title"}"#
+    assert encode_archive_session(true) == r#"{"archived":true}"#
+    assert encode_select_agent("build") == r#"{"agent":"build"}"#
+    assert encode_select_model("anthropic", "claude-opus", "") == r#"{"model":{"id":"claude-opus","providerID":"anthropic"}}"#
+    assert encode_select_model("anthropic", "claude-opus", "high") == r#"{"model":{"id":"claude-opus","providerID":"anthropic","variant":"high"}}"#
+    assert encode_view_session(4200u64) == r#"{"idle":4200}"#
+    assert encode_permission_reply("once") == r#"{"decision":"once"}"#
+    assert encode_form_reply("surface", "drawer") == r#"{"answer":{"surface":"drawer"}}"#
+    assert encode_revert_stage("m9") == r#"{"messageID":"m9"}"#
+    assert encode_fork("") == "{}"
+    assert encode_fork("m2") == r#"{"before":"m2"}"#
+}
+
+test "sse: incremental decoder handles chunks, CRLF, comments, and multi-line data" {
+    let dec = SseDecoder.new()
+    let f1 = dec.feed(": keepalive\r\nevent: cus")
+    assert f1.len() == 0u64
+    let f2 = dec.feed("tom\r\ndata: line1\ndata: line2\n\n")
+    assert f2.len() == 1u64
+    assert f2[0u64].event == "custom"
+    assert f2[0u64].data == "line1\nline2"
+    let f3 = dec.feed("data: tail")
+    assert f3.len() == 0u64
+    let last = dec.flush()
+    assert last is .Some(fr) && fr.event == "message" && fr.data == "tail"
+
+    assert sse_type_is_unwatched_noop("session.text.delta")
+    assert !sse_type_is_unwatched_noop("session.execution.succeeded")
+    assert !sse_type_is_unwatched_noop("server.connected")
+
+    let (w1, b1) = sse_next_backoff(.Healthy, 0u64, 123u64, 2000u64)
+    assert w1 == 250u64 && b1 == 250u64
+    let (w2, b2) = sse_next_backoff(.Degraded, 1_000_000_000u64, 0u64, 500u64)
+    assert w2 == 500u64 && b2 == 1000u64
+    let (w3, b3) = sse_next_backoff(.Degraded, 15_000_000_000u64, 0u64, 2000u64)
+    assert w3 == 250u64 && b3 == 250u64
+    let (w4, b4) = sse_next_backoff(.Transient, 0u64, 0u64, 4000u64)
+    assert w4 == 4000u64 && b4 == 4000u64
+}
+
+test "reducer: connect, sessions/messages decode, streaming SSE, and superseded interrupt" {
+    let st = new_state(ClientConfig {})
+    let fx = connect(mut st, true)
+    assert fx.len() == 6u64
+    assert st.connecting && !st.connected
+
+    let r401 = apply_http_result(mut st, "info", "", "", 401u32, [])
+    assert r401.changed && st.connection_status == "Sign-in failed"
+
+    let sess_json = r#"{"data":[{"id":"ses_1","projectID":"p1","title":"Fix","time":{"updated":1000,"idle":200,"viewed":100},"location":{"directory":"/repo"}}]}"#
+    let rs = apply_http_result(mut st, "sessions", "", "", 200u32, sess_json)
+    assert rs.changed && st.sessions.len() == 1u64 && st.active_session_id == "ses_1"
+    assert rs.effects.len() == 5u64
+
+    let msg_json = r#"{"data":[{"id":"m2","type":"assistant","content":[{"type":"text","text":"Hi"},{"type":"tool","id":"t1","name":"bash","state":{"status":"completed","input":{"command":"ls"}}}]},{"id":"m1","type":"user","text":"Yo"}]}"#
+    let _ = apply_http_result(mut st, "messages", "ses_1", "", 200u32, msg_json)
+    assert st.messages.len() == 2u64
+    assert st.messages[0u64].kind == "user"
+    assert st.messages[1u64].tools[0u64].detail == "ls"
+
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.execution.started","data":{"sessionID":"ses_1"}}"#)
+    assert is_running(st, "ses_1")
+    let sup = apply_sse_line(mut st, r#"data: {"type":"session.execution.interrupted","data":{"sessionID":"ses_1","reason":"superseded"}}"#)
+    assert !sup.changed && is_running(st, "ses_1")
+
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m3","delta":"Hello "}}"#)
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m3","delta":"world"}}"#)
+    assert st.messages.len() == 3u64 && st.messages[2u64].text == "Hello world" && st.messages[2u64].streaming
+
+    let done = apply_sse_line(mut st, r#"data: {"type":"session.execution.succeeded","data":{"sessionID":"ses_other"}}"#)
+    assert done.unread_session_id == "ses_other"
+}
+
+test "logic: cursor helpers, model names, variants, ages, and deadlines" {
+    assert json_valid_doc(r#"{"a":1}"#)
+    assert !json_valid_doc(r#"{"a":1} junk"#)
+    assert session_age(100_000u64, 90_000u64) == "now"
+    assert session_age(360_000u64, 60_000u64) == "5m"
+    assert deadline_elapsed(0u64, 100u64, 50u64)
+    assert !deadline_elapsed(100u64, 100u64, 150u64)
+    assert deadline_wait_ms(100u64, 2_000_000u64, 1_500_100u64) == 1u64
+    assert provider_display_title("console-google") == "Google"
+    assert model_short_name("Claude Opus 4.5", "claude-opus-4-5", "anthropic") == "Opus 4.5"
+    assert sort_variants(["high", "low", "default", "xhigh"]).len() == 3u64
+    assert is_opaque_server_name("1106c1edd519")
+    assert friendly_name_from_urls(["http://mac-studio.tail12.ts.net:4096"]) == "mac-studio"
+    assert message_id(1u64, 2u64) == "msg_00000000100100000000000002"
+}
+
+test "decode: active ids, models, agents, permissions, forms, and sse status" {
+    let act_map = decode_active_ids(r#"{"data":{"ses_1":{"type":"running"}}}"#)
+    assert act_map.len() == 1u64 && act_map[0u64] == "ses_1"
+    let act_list = decode_active_ids(r#"["ses_2","ses_3"]"#)
+    assert act_list.len() == 2u64
+
+    let models = decode_models(r#"{"data":[{"id":"m1","providerID":"anthropic","name":"Claude Opus 4.5","enabled":true,"status":"active","variants":[{"id":"high"},{"id":"low"},{"id":"default"}]},{"id":"m2","providerID":"x","enabled":false}]}"#)
+    assert models.len() == 1u64 && models[0u64].short_name == "Opus 4.5" && models[0u64].variants.len() == 2u64
+
+    let agents = decode_agents(r#"{"data":[{"id":"build","name":"build","mode":"primary"},{"id":"sub","name":"sub","mode":"subagent"},{"id":"hid","name":"hid","mode":"primary","hidden":true}]}"#)
+    assert agents.len() == 1u64 && agents[0u64].id == "build"
+
+    let perms = decode_permissions(r#"{"data":[{"id":"p1","sessionID":"ses_1","action":"shell","resources":["ls"],"save":["shell:ls"],"message":"Run?"}]}"#)
+    assert perms.len() == 1u64 && perms[0u64].action == "shell" && perms[0u64].save.len() == 1u64 && perms[0u64].save[0u64] == "shell:ls"
+    let rej = encode_permission_reply_with_message("reject", "use rg instead")
+    assert rej.contains(r#""decision":"reject""#) && rej.contains(r#""message":"use rg instead""#)
+
+    let forms = decode_forms(r#"{"data":[{"id":"f1","sessionID":"ses_1","title":"Pick","fields":[{"key":"k","type":"string","options":[{"value":"a"}]}]},{"id":"fg","sessionID":"global","title":"Skip","fields":[]}]}"#)
+    assert forms.len() == 1u64 && forms[0u64].fields.len() == 1u64
+
+    let full = encode_create_session_full(CreateSessionOptions { title: "T", directory: "/d", agent: "build", provider_id: "p", model_id: "m", variant: "high" })
+    assert full.contains(r#""title":"T""#) && full.contains(r#""directory":"/d""#) && full.contains(r#""variant":"high""#)
+
+    let st = new_state(ClientConfig {})
+    let _ = apply_sse_status(mut st, .Connected)
+    assert st.sse_connected && st.connected
+    let _ = apply_sse_status(mut st, .Disconnected { has_server: true, error: "" })
+    assert !st.sse_connected && st.connection_status == "Reconnecting"
+}
+
+test "audit regressions: structured tool error, ordinal streaming, rollback, connect clear, failed perm refetch" {
+    // Structured tool error {type, message}
+    let msgs = decode_messages(r#"{"data":[{"id":"m1","type":"assistant","content":[{"type":"tool","id":"t1","name":"shell","state":{"status":"error","error":{"type":"PermissionDenied","message":"blocked by policy"}}}]}]}"#)
+    assert msgs.len() == 1u64 && msgs[0u64].tools.len() == 1u64
+    assert msgs[0u64].tools[0u64].error == "blocked by policy"
+
+    // Multi-part ordinal streaming does not overwrite prior part on text.ended
+    let st = new_state(ClientConfig {})
+    st.active_session_id = "ses_1"
+    st.default_directory = "/repo"
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m2","ordinal":0,"delta":"First part"}}"#)
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m2","ordinal":1,"delta":"Second part"}}"#)
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.text.ended","data":{"sessionID":"ses_1","assistantMessageID":"m2","ordinal":1,"text":"Second part"}}"#)
+    assert st.messages.len() == 1u64
+    assert st.messages[0u64].text.contains("First part") && st.messages[0u64].text.contains("Second part")
+
+    // Live tool success/failed retains output and error
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.tool.called","data":{"sessionID":"ses_1","assistantMessageID":"m2","id":"tc1","name":"shell"}}"#)
+    let _ = apply_sse_line(mut st, r#"data: {"type":"session.tool.failed","data":{"sessionID":"ses_1","assistantMessageID":"m2","id":"tc1","name":"shell","error":{"type":"Exit","message":"exit 1"}}}"#)
+    assert st.messages[0u64].tools[0u64].error == "exit 1"
+
+    // Failed send_prompt rolls back optimistic bubble by target_id
+    st.messages.push(MessageItem { id: "msg_opt_1", kind: "user", text: "hi" })
+    let r_fail = apply_http_result(mut st, "send_prompt", "ses_1", "msg_opt_1", 400u32, "")
+    assert r_fail.changed && st.error_banner.contains("400") && st.messages.len() == 1u64
+
+    // Failed reply_permission sets banner and emits permissions refetch
+    let r_perm = apply_http_result(mut st, "reply_permission", "ses_1", "p1", 500u32, "")
+    assert r_perm.changed && st.error_banner.contains("500") && r_perm.effects.len() == 1u64
+
+    // connect(clear=true) resets draft_directory, loading flags, models, agents
+    st.draft_directory = "/old/dir"
+    st.loading_messages = true
+    st.models.push(ModelOption { id: "m1" })
+    st.agents.push(AgentOption { id: "build" })
+    let _ = connect(mut st, true)
+    assert st.draft_directory == "" && !st.loading_messages && st.models.len() == 0u64 && st.agents.len() == 0u64
+}
+test "server info hostname and project icon color decoding" {
+    let info = decode_server_info(r#"{"version":"2.1.0","hostname":"Adams-Mac-Studio.local","urls":["https://1106c1edd519.tunnel.opencode.ai"]}"#)
+    assert info is .Some(si) && si.hostname == "Adams-Mac-Studio.local"
+    assert friendly_hostname("Adams-Mac-Studio.local") == "Adams-Mac-Studio"
+    assert friendly_hostname("1106c1edd519") == ""
+    assert is_opaque_server_name("1106c1edd519")
+    let projs = decode_projects(r#"[{"id":"p1","canonical":"/repo/b","name":"blood2","icon":{"color":"red"}}]"#)
+    assert projs.len() == 1u64 && projs[0u64].icon_color == "red"
+}
+
+test "pairing: origins keep explicit ports and bracketed IPv6, stripping non-origin fields" {
+    assert normalize_origin(" \nMy.Host:4096/path?q=x#f\t") is .Some(a) && a == "http://my.host:4096"
+    assert normalize_origin("HtTpS://user:pw@EXAMPLE.org:443?q") is .Some(b) && b == "https://example.org:443"
+    assert normalize_origin("HTTP://[::1]:4096/") is .Some(c) && c == "http://[::1]:4096"
+    assert normalize_origin("[2001:DB8::A]#foo") is .Some(d) && d == "http://[2001:db8::a]"
+    assert normalize_origin("EXAMPLE.com/a path") is .Some(space) && space == "http://example.com"
+    assert normalize_origin("localhost") is .Some(e) && e == "http://localhost"
+    assert normalize_origin(" \t") is .None
+    assert normalize_origin("ftp://host") is .None
+    assert normalize_origin("https:///path") is .None
+    assert normalize_origin("bad host") is .None
+    assert normalize_origin("server:bad") is .None
+    assert normalize_origin("http://[::1") is .None
+}
+
+test "pairing: keep loopbacks only as a fallback, preserve first occurrence order" {
+    assert is_loopback_origin("http://LOCALHOST:4096")
+    assert is_loopback_origin("https://127.0.0.1")
+    assert is_loopback_origin("http://[::1]:4096")
+    assert is_loopback_origin("::1")
+    assert is_loopback_origin("[::1]")
+    assert !is_loopback_origin("http://localhost.example")
+    let local: Vec<str> = ["localhost:1", "http://LOCALHOST:1/x", "[::1]:2", "127.0.0.1", "ftp://host"]
+    let fallback = dedupe_origins(local, true)
+    assert fallback.len() == 3 && fallback[0] == "http://localhost:1" && fallback[1] == "http://[::1]:2"
+    let mixed: Vec<str> = ["localhost", "HTTPS://B", "127.0.0.1", "a:4", "https://b/p", "[::1]"]
+    let remote = dedupe_origins(mixed, true)
+    assert remote.len() == 2 && remote[0] == "https://b" && remote[1] == "http://a:4"
+    let all = dedupe_origins(mixed, false)
+    assert all.len() == 5 && all[0] == "http://localhost" && all[4] == "http://[::1]"
+}
+
+test "pairing: raw JSON skips invalid addresses and round-trips escaped strings" {
+    let raw = r#"  {"code":"A\"B","name":"Mac\n💻","urls":[null,7,"localhost","https://Mac:443/a","https://mac:443","ftp://bad"]}  "#
+    let parsed = parse_pairing_input(raw)
+    assert parsed is .Some(p) && p.code == "A\"B" && p.name == "Mac\n💻"
+    if parsed is .Some(payload) {
+        assert payload.urls.len() == 1 && payload.urls[0] == "https://mac:443"
+        assert parse_pairing_json(encode_pairing_payload_json(payload)) is .Some(q) && q.code == payload.code && q.name == payload.name
+    }
+    assert parse_pairing_json(r#"{"code":"x","urls":["host"],"name":42}"#) is .Some(other) && other.name == ""
+}
+
+test "pairing: web fragments accept base64url with and without padding" {
+    let fragment = "eyJjb2RlIjoi8J-knSIsInVybHMiOlsiSG9zdCJdfQ"
+    assert parse_pairing_input("https://OPENCODE.ai/pair#$fragment") is .Some(p) && p.code == "🤝" && p.urls[0] == "http://host"
+    assert parse_pairing_input("https://opencode.ai/pair/#$fragment==") is .Some(q) && q.code == "🤝"
+    assert parse_pairing_input("https://opencode.ai/pair#eyJjb2RlIjoiQWIiLCJ1cmxzIjpbIkhvc3QiXX0=") is .Some(r) && r.code == "Ab"
+    assert parse_pairing_input("https://other.example/pair#$fragment") is .None
+    assert parse_pairing_input("https://opencode.ai/pair#%!?") is .None
+    assert parse_pairing_input("https://opencode.ai/pair#e30") is .None
+}
+
+test "pairing: query values decode once, preserve plus signs and accept repeated URLs" {
+    let raw = "opencode://pair/path?code=old&co%64e=a%26b%3Dc+%2520&name=My%20Mac%20%F0%9F%92%BB&url=http%3A%2F%2FMac%3A80%2Fx&url=next#ignore"
+    let parsed = parse_pairing_input(raw)
+    assert parsed is .Some(p) && p.code == "a&b=c+%20" && p.name == "My Mac 💻"
+    assert parsed is .Some(q) && q.urls.len() == 2 && q.urls[0] == "http://mac:80" && q.urls[1] == "http://next"
+}
+
+test "pairing: both app schemes accept connect, JSON and comma lists, and a path fallback" {
+    let raw = "OPENCODE-IOS://CONNECT/a%2Fb?code=&urls=%5B%22localhost%22%2C42%2C%22https%3A%2F%2FHost%22%5D&url=other"
+    assert parse_pairing_input(raw) is .Some(p) && p.code == "a/b" && p.urls.len() == 2 && p.urls[0] == "https://host"
+    assert parse_pairing_input(r#"opencode://pair/c?urls=["a", "b"]"#) is .Some(list) && list.urls.len() == 2
+    assert parse_pairing_input("opencode://connect/c?urls=a,B%3A2,a") is .Some(q) && q.urls.len() == 2 && q.urls[1] == "http://b:2"
+    assert parse_pairing_input("opencode-ios://pair?code=C&url=[::1]:4096") is .Some(r) && r.urls[0] == "http://[::1]:4096"
+}
+
+test "pairing: server links extract the decoded path suffix and origin" {
+    let raw = " HTTPS://Host:4096/proxy/auth/connect/A%2BB%20C?code=ignore#frag "
+    assert parse_pairing_input(raw) is .Some(p) && p.code == "A+B C" && p.name == "" && p.urls[0] == "https://host:4096"
+    assert parse_pairing_input("http://[::1]/auth/connect/a/b") is .Some(q) && q.code == "a/b" && q.urls[0] == "http://[::1]"
+}
+
+test "pairing: malformed payloads, missing fields and unsupported routes fail" {
+    assert parse_pairing_input("") is .None
+    assert parse_pairing_input("{") is .None
+    assert parse_pairing_json(r#"{"code":1,"urls":["host"]}"#) is .None
+    assert parse_pairing_json(r#"{"code":"","urls":["host"]}"#) is .None
+    assert parse_pairing_json(r#"{"code":"c","urls":"host"}"#) is .None
+    assert parse_pairing_json(r#"{"code":"c","urls":[false,"","file:///tmp"]}"#) is .None
+    assert parse_pairing_input("opencode://pair?url=host") is .None
+    assert parse_pairing_input("opencode://pair?code=c") is .None
+    assert parse_pairing_input("opencode://pair/c?urls=[bad") is .None
+    assert parse_pairing_input("opencode://pair/c?url=%FF") is .None
+    assert parse_pairing_input("opencode://other/c?url=h") is .None
+    assert parse_pairing_input("http://host/auth/connect/?code=x") is .None
+    assert parse_pairing_input("ftp://host/auth/connect/x") is .None
+    assert parse_pairing_input("https://host/?path=/auth/connect/x") is .None
+}
+
+test "decode user message files and attachment_from_uri" {
+    let att = attachment_from_uri("file:///tmp/uploads/abc/photo-6174.jpg")
+    assert att.name == "photo-6174.jpg" && att.is_image
+    let txt = attachment_from_uri("file:///tmp/notes.txt")
+    assert txt.name == "notes.txt" && !txt.is_image
+
+    let payload = r#"{"data":[
+        {"id":"m2","type":"user","text":"","files":[
+            {"uri":"media:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","mime":"image/png","name":"shot.png"},
+            {"uri":"file:///tmp/ctx.ts","name":"ctx.ts","mention":{"type":"file"}}
+        ]},
+        {"id":"m1","type":"user","text":"check this","files":[
+            {"data":"AQID","mime":"image/jpeg","name":"/tmp/photo-6174.jpg"},
+            {"uri":"file:///tmp/spec.pdf","mime":"application/pdf","name":"spec.pdf"}
+        ]}
+    ]}"#
+    let msgs = decode_messages(payload)
+    assert msgs.len() == 2u64
+    assert msgs[0u64].id == "m1" && msgs[0u64].files.len() == 2u64
+    assert msgs[0u64].files[0u64].name == "photo-6174.jpg" && msgs[0u64].files[0u64].is_image && msgs[0u64].files[0u64].data == "AQID"
+    assert msgs[0u64].files[1u64].name == "spec.pdf" && !msgs[0u64].files[1u64].is_image
+    assert msgs[1u64].id == "m2" && msgs[1u64].text == "" && msgs[1u64].files.len() == 1u64
+    assert msgs[1u64].files[0u64].name == "shot.png" && msgs[1u64].files[0u64].is_image
+}
+
+test "prompt files retain display names with queued and default delivery" {
+    let files: Vec<PromptFile> = [PromptFile { uri: "file:///uploads/blob", name: "my photo.png" }]
+    assert encode_prompt_with_files("look", true, "m1", files) == r#"{"text":"look","delivery":"queue","id":"m1","files":[{"uri":"file:///uploads/blob","name":"my photo.png"}]}"#
+    assert encode_prompt_body("m1", "look", files, "") == r#"{"id":"m1","text":"look","files":[{"uri":"file:///uploads/blob","name":"my photo.png"}]}"#
+}
+
+test "user metadata adds path and URI attachments without duplicating inline files" {
+    let msgs = decode_messages(r#"{"data":[
+        {"id":"m2","type":"user","metadata":{"attachments":[{"path":"/repo/design.pdf","name":"design.pdf","mime":"application/pdf"}]}},
+        {"id":"m1","type":"user","text":"look","files":[
+            {"uri":"file:///repo/a.png","name":"photo.png","mime":"image/png"},
+            {"name":"note.txt","data":"AQID"}
+        ],"metadata":{"attachments":[
+            {"uri":"file:///repo/a.png","name":"alias.png"},
+            {"path":"/repo/note.txt","name":"note.txt","mime":"text/plain"},
+            {"uri":"sandbox:other.png","name":"other.png","mime":"image/png"}
+        ]}}
+    ]}"#)
+    assert msgs.len() == 2u64
+    assert msgs[0].files.len() == 3u64
+    assert msgs[0].files[0].name == "photo.png"
+    assert msgs[0].files[1].data == "AQID"
+    assert msgs[0].files[2].uri == "sandbox:other.png" && msgs[0].files[2].is_image
+    assert msgs[1].files.len() == 1u64 && msgs[1].files[0].uri == "file:///repo/design.pdf"
+}
+
+test "refreshed server info clears an upload directory the server no longer advertises" {
+    let st = new_state(ClientConfig {})
+    let _ = apply_http_result(mut st, "info", "", "", 200u32, r#"{"paths":{"tmp":"/scratch"}}"#)
+    assert st.server_tmp_dir == "/scratch"
+    let _ = apply_http_result(mut st, "info", "", "", 200u32, r#"{"paths":{}}"#)
+    assert st.server_tmp_dir == ""
+}

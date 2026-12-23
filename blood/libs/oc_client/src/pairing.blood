@@ -1,0 +1,136 @@
+/// Pairing links and server origins shared by native and terminal clients.
+namespace oc_client
+
+@derive(std.Json)
+pub struct PairingPayload {
+    pub code: str = ""
+    pub urls: Vec<str> = []
+    pub name: str = ""
+}
+
+pub fn encode_pairing_payload_json(p: PairingPayload) -> str {
+    std.json.encode(p)
+}
+
+// NSURLQueryItem leaves '+' alone, unlike a form decoder. Split fields before
+// decoding so escaped '&', '=' and '/' stay in the value.
+priv fn decode_component(raw: str) -> Option<str> {
+    let text = ""
+    std.url.decode_segment(raw, mut text) ?? return .None
+    .Some(text)
+}
+
+// Use parse_view to keep explicit default ports and the original path.
+priv fn http_origin(url: std.url.UrlView) -> Option<str> {
+    let scheme = url.scheme.lower()
+    if scheme != "http" && scheme != "https" { return .None }
+    if url.host == "" { return .None }
+    let host = decode_component(url.host)?.lower()
+    if host.contains(" ") { return .None }
+    let origin = "$scheme://$host"
+    if url.port is .Some(port) { origin.push(":$port") }
+    .Some(origin)
+}
+
+/// Accept a bare host[:port] and discard credentials, path, query and fragment.
+pub fn normalize_origin(raw: str) -> Option<str> {
+    let text = raw.trim().replace(" ", "%20")
+    if text == "" { return .None }
+    if !text.contains("://") { text = "http://$text" }
+    let url = std.url.parse_view(text) ?? return .None
+    http_origin(url)
+}
+
+priv fn loopback_host(host: str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+}
+
+pub fn is_loopback_origin(origin: str) -> bool {
+    if !origin.contains("://") { return loopback_host(origin) }
+    let url = std.url.parse_view(origin) ?? return false
+    loopback_host(url.host)
+}
+
+/// Keep first-seen order. A phone can't use the server's loopback address,
+/// but a local client can still pair if that's the only address advertised.
+pub fn dedupe_origins(raw_list: Vec<str>, drop_loopback_if_other: bool) -> Vec<str> {
+    let origins: Vec<str> = []
+    let local: Vec<str> = []
+    for raw in raw_list {
+        let .Some(origin) = normalize_origin(raw) else { continue }
+        if drop_loopback_if_other && is_loopback_origin(origin) {
+            if !local.contains(origin) { local.push(origin) }
+        } else if !origins.contains(origin) {
+            origins.push(origin)
+        }
+    }
+    if origins.len() == 0 { local } else { origins }
+}
+
+priv fn pairing_payload(move p: PairingPayload) -> Option<PairingPayload> {
+    if p.code == "" { return .None }
+    p.urls = dedupe_origins(p.urls, true)
+    if p.urls.len() == 0 { return .None }
+    .Some(move p)
+}
+
+pub fn parse_pairing_json(json_str: str) -> Option<PairingPayload> {
+    let obj = parse_json_str(json_str)?
+    pairing_payload(PairingPayload {
+        code: j_str(obj, "code")
+        urls: j_str_vec(obj, "urls")
+        name: j_str(obj, "name")
+    })
+}
+
+priv fn parse_pairing_fragment(fragment: str) -> Option<PairingPayload> {
+    // Accept both base64 alphabets, with or without trailing padding.
+    let encoded = fragment.trim_matches("=").replace("+", "-").replace("/", "_")
+    let bytes = std.enc.base64_decode_vec(encoded, .UrlNoPad) ?? return .None
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    parse_pairing_json(text)
+}
+
+priv fn parse_pairing_query(query: str, path: str) -> Option<PairingPayload> {
+    let p = PairingPayload {}
+    for field in query.split("&") {
+        let item = field.split_once("=") ?? std.text.Pair { before: field.clone(), after: "" }
+        let key = decode_component(item.before)?
+        let value = decode_component(item.after)?
+        if key == "code" { p.code = value }
+        else if key == "name" { p.name = value }
+        else if key == "url" { p.urls.push(value) }
+        else if key == "urls" {
+            if value.starts_with("[") {
+                if parse_json_str(value) is .Some(arr) {
+                    append_json_strings(arr, mut p.urls)
+                }
+            } else {
+                p.urls.append_move(value.split(","))
+            }
+        }
+    }
+    if p.code == "" && path.starts_with("/") { p.code = path[1..].clone() }
+    pairing_payload(move p)
+}
+
+/// Parse a pasted JSON payload, web QR link, app deep link or server connect URL.
+pub fn parse_pairing_input(raw: str) -> Option<PairingPayload> {
+    let text = raw.trim()
+    if text.starts_with("{") { return parse_pairing_json(text) }
+    let escaped = text.replace(" ", "%20")
+    let url = std.url.parse_view(escaped) ?? return .None
+    let scheme = url.scheme.lower()
+    let host = decode_component(url.host)?.lower()
+    let path = decode_component(url.path)?
+    if host == "opencode.ai" && (path == "/pair" || path == "/pair/") {
+        return parse_pairing_fragment(url.fragment?)
+    }
+    if (scheme == "opencode" || scheme == "opencode-ios")
+        && (host == "pair" || host == "connect") {
+        return parse_pairing_query(url.query?, path)
+    }
+    let parts = path.split_once("/auth/connect/") ?? return .None
+    if parts.after == "" { return .None }
+    .Some(PairingPayload { code: parts.after, urls: [http_origin(url)?] })
+}

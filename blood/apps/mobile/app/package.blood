@@ -1,0 +1,5 @@
+Package {
+    name: "opencode_ios"
+    deps: [Dep { name: "oc_client" }]
+    ffi: Ffi { symbols: ["blood_app_*", "blood_resonance_*"] }
+}

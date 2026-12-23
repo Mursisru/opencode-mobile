@@ -1,0 +1,17 @@
+namespace opencode_android
+
+/// Native Android entry point (`android:hasCode="false"`, `android.app.NativeActivity`).
+/// Shares 100% of the pure-Blood `opencode_ios` core (`app/{types,protocol,logic,core,resonance}.blood`)
+/// and mounts `ui.android.Surface<Msg>` over `ANativeWindow` + Vulkan (UPSTREAM-BLOCKER: ANDROID-02).
+///
+/// Mirrors `pkg/ui/ios.blood` (`ui.ios.Surface<Msg>`):
+/// - `ANativeActivity_onCreate` spawns/binds the `ALooper` + `ANativeWindow` Vulkan host
+/// - `AInputEvent` touch/scroll/key events route directly into `ui.android.route`
+/// - Soft keyboard uses `ANativeActivity_showSoftInput` / `hideSoftInput`
+/// - `pkg/http` + `pkg/tls` (with `/system/etc/security/cacerts`) handles V2 REST + SSE directly in Blood
+/// - `ACameraManager` (NDK) handles QR pairing camera frames directly in Blood
+/// - Only the rare ART-only OS calls (AndroidKeyStore, system photo picker) go through `pkg/jni` (`JNIEnv*`)
+///   — still written in pure Blood with zero `.c` files and zero Kotlin/Gradle.
+pub fn describe() -> str {
+    "OpenCode Blood — Native Android (awaiting ANDROID-01 + ANDROID-02)"
+}

@@ -1,0 +1,83 @@
+namespace oc_client
+
+priv fn summary_text(tools: Vec<ActivityTool>) -> str {
+    let text = ""
+    for span in format_activity_summary(tools) { text.push(span.text) }
+    text
+}
+
+test "activity: categories have a fixed order, singular labels and distinct tones" {
+    let spans = format_activity_summary([
+        ActivityTool { name: "task" },
+        ActivityTool { name: "grep" },
+        ActivityTool { name: "read" },
+        ActivityTool { name: "bash" },
+        ActivityTool { name: "execute" },
+        ActivityTool { name: "edit", file_path: "/src/a.blood" }
+    ])
+    let expected: Vec<str> = [
+        "Edited ", "a.blood", " · ", "Ran ", "1 script", " · ", "Ran ", "1 command",
+        " · ", "Read ", "1 file", " · ", "Ran ", "1 search", " · ", "Used ", "1 tool"
+    ]
+    assert spans.len() == expected.len()
+    for i in 0..expected.len() {
+        assert spans[i].text == expected[i]
+        let tone = if i % 3 == 1 { "base" } else { "muted" }
+        assert spans[i].tone == tone
+    }
+}
+
+test "activity: aliases contribute to plural counts and errors still count as calls" {
+    let tools: Vec<ActivityTool> = [
+        ActivityTool { name: "execute", status: "error" },
+        ActivityTool { name: "execute", status: "streaming" },
+        ActivityTool { name: "shell" }, ActivityTool { name: "bash" },
+        ActivityTool { name: "read_file" }, ActivityTool { name: "read" },
+        ActivityTool { name: "grep" }, ActivityTool { name: "glob" },
+        ActivityTool { name: "search" }, ActivityTool { name: "websearch" }, ActivityTool { name: "list" },
+        ActivityTool { name: "custom", status: "error" }, ActivityTool { name: "task" }
+    ]
+    assert summary_text(tools) == "Ran 2 scripts · Ran 2 commands · Read 2 files · Ran 5 searches · Used 2 tools · 2 failed"
+}
+
+test "activity: deduplicate basenames in first-seen order and collapse three names" {
+    let tools: Vec<ActivityTool> = [ActivityTool { name: "write", file_path: "/src/z.txt", detail: "ignored" }]
+    tools.push(ActivityTool { name: "apply_patch", file_path: r"C:\work\z.txt" })
+    assert summary_text(tools) == "Edited z.txt"
+    tools.push(ActivityTool { name: "multiedit", detail: r"subdir\a.txt" })
+    assert summary_text(tools) == "Edited z.txt, a.txt"
+    tools.push(ActivityTool { name: "patch", detail: "/dir/b.txt" })
+    assert summary_text(tools) == "Edited 3 files"
+}
+
+test "activity: unnamed edits remain separate from each other and a file named file" {
+    let tools: Vec<ActivityTool> = [ActivityTool { name: "edit" }, ActivityTool { name: "write" }]
+    assert summary_text(tools) == "Edited file, file"
+    tools.push(ActivityTool { name: "patch", file_path: "dir/file" })
+    assert summary_text(tools) == "Edited 3 files"
+}
+
+test "activity: empty groups fall back to muted Activity or Working" {
+    let empty = format_activity_summary([])
+    assert empty.len() == 1 && empty[0].text == "Activity" && empty[0].tone == "muted"
+    // Every tool produces a clause, so exercise the no-clause running state directly.
+    let counts = ActivityCounts { running: 1 }
+    let active = summary_spans(counts)
+    assert active.len() == 1 && active[0].text == "Working" && active[0].tone == "muted"
+    assert summary_text([ActivityTool { name: "read", status: "running" }]) == "Read 1 file"
+}
+
+test "activity: JSON preserves escaped names, separators and failure emphasis" {
+    let input = r#"[{"name":"edit","file_path":"/src/é\".txt","detail":"ignored"},{"name":"write","detail":"dir/b.txt","status":"error"}]"#
+    let result = format_activity_summary_json(input)
+    assert result == r#"[{"text":"Edited ","tone":"muted"},{"text":"é\".txt, b.txt","tone":"base"},{"text":" · ","tone":"muted"},{"text":"1 failed","tone":"danger"}]"#
+    assert format_activity_summary_json("[]") == r#"[{"text":"Activity","tone":"muted"}]"#
+    assert format_activity_summary_json("invalid") == "[]"
+}
+
+test "activity: plain text keeps its empty group and unnamed edit behavior" {
+    assert compute_activity_summary([]) == ""
+    assert compute_activity_summary([
+        ToolPart { name: "edit" }, ToolPart { name: "write" }, ToolPart { name: "shell" }
+    ]) == "Edited file · Ran 1 command"
+}

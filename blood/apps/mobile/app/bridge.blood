@@ -1,0 +1,162 @@
+namespace opencode_ios
+
+fn copy_str(src: str, mut out: [u8]) -> u64 {
+    if out.len() >= src.len() {
+        for i in 0..src.len() { out[i] = src.byte(i) }
+    }
+    src.len()
+}
+
+@export("blood_app_normalize_origin")
+pub fn fmt_normalize_origin(raw: [u8], mut out: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(raw) ?? return 0
+    let .Some(origin) = oc_client.normalize_origin(text) else { return 0 }
+    copy_str(origin, mut out)
+}
+
+@export("blood_app_parse_pairing")
+pub fn fmt_parse_pairing(raw: [u8], mut out: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(raw) ?? return 0
+    let .Some(payload) = oc_client.parse_pairing_input(text) else { return 0 }
+    copy_str(oc_client.encode_pairing_payload_json(payload), mut out)
+}
+
+@export("blood_app_format_activity_summary")
+pub fn fmt_activity_summary(tools_json: [u8], mut out: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(tools_json) ?? return 0
+    copy_str(oc_client.format_activity_summary_json(text), mut out)
+}
+
+@export("blood_app_open")
+pub fn open(bytes: [u8]) -> u64 {
+    let rt = new_runtime(bytes)
+    match std.hot.try_box_new<Runtime>(move rt) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+@export("blood_app_close")
+pub fn close(handle: u64) -> bool {
+    std.hot.try_box_into_inner<Runtime>(handle) is .Some(_)
+}
+
+@export("blood_app_action")
+pub fn action(handle: u64, kind: [u8], arg_json: [u8]) -> u32 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    let k = std.text.from_utf8_slice(kind) ?? return 0
+    handle_action(mut rt, k, arg_json)
+}
+
+@export("blood_app_http_result")
+pub fn http_result(handle: u64, tag: [u8], session_id: [u8], target_id: [u8], status: u32, body: [u8]) -> u32 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    let t = std.text.from_utf8_slice(tag) ?? return 0
+    let s = std.text.from_utf8_slice(session_id) ?? ""
+    let tg = std.text.from_utf8_slice(target_id) ?? ""
+    handle_http_result(mut rt, t, s, tg, status, body)
+}
+
+@export("blood_app_sse_line")
+pub fn sse_line(handle: u64, line: [u8]) -> u32 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    handle_sse_line(mut rt, line)
+}
+
+@export("blood_app_sse_status")
+pub fn sse_status(handle: u64, connected: bool, err: [u8]) -> u32 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    let e = std.text.from_utf8_slice(err) ?? ""
+    handle_sse_status(mut rt, connected, e)
+}
+
+@export("blood_app_state_json")
+pub fn state_json(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    copy_str(std.json.encode(rt.state), mut out)
+}
+
+@export("blood_app_take_effects")
+pub fn take_effects(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    if rt.effects.len() == 0 { return 0 }
+    let encoded = std.json.encode(rt.effects)
+    let n = copy_str(encoded, mut out)
+    if out.len() >= n { rt.effects.clear() }
+    n
+}
+
+@export("blood_app_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(rt) = std.hot.try_box_take<Runtime>(handle) else { return 0 }
+    defer std.hot.box_put<Runtime>(handle, move rt)
+    let encoded = encode_snapshot(rt.state)
+    let n = copy_str(encoded, mut out)
+    if out.len() >= n { rt.dirty_snapshot = false }
+    n
+}
+
+@export("blood_app_provider_title")
+pub fn fmt_provider_title(provider_id: [u8], mut out: [u8]) -> u64 {
+    let pid = std.text.from_utf8_slice(provider_id) ?? ""
+    copy_str(oc_client.provider_display_title(pid), mut out)
+}
+
+@export("blood_app_model_short_name")
+pub fn fmt_model_short_name(name: [u8], model_id: [u8], provider_id: [u8], mut out: [u8]) -> u64 {
+    let n = std.text.from_utf8_slice(name) ?? ""
+    let mid = std.text.from_utf8_slice(model_id) ?? ""
+    let pid = std.text.from_utf8_slice(provider_id) ?? ""
+    copy_str(oc_client.model_short_name(n, mid, pid), mut out)
+}
+
+@export("blood_app_variant_label")
+pub fn fmt_variant_label(variant: [u8], mut out: [u8]) -> u64 {
+    let v = std.text.from_utf8_slice(variant) ?? ""
+    copy_str(oc_client.variant_label(v), mut out)
+}
+
+@export("blood_app_variant_rank")
+pub fn fmt_variant_rank(variant: [u8]) -> u64 {
+    let v = std.text.from_utf8_slice(variant) ?? ""
+    oc_client.variant_rank(v)
+}
+
+@export("blood_app_session_age")
+pub fn fmt_session_age(now_ms: u64, updated_ms: u64, mut out: [u8]) -> u64 {
+    copy_str(oc_client.session_age(now_ms, updated_ms), mut out)
+}
+
+@export("blood_resonance_open")
+pub fn resonance_open() -> u64 {
+    match std.hot.try_box_new<ResonanceSim>(resonance_new()) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+@export("blood_resonance_close")
+pub fn resonance_close(handle: u64) -> bool {
+    std.hot.try_box_into_inner<ResonanceSim>(handle) is .Some(_)
+}
+
+@export("blood_resonance_set_phase")
+pub fn resonance_phase(handle: u64, phase: u32) {
+    let .Some(s) = std.hot.try_box_take<ResonanceSim>(handle) else { return }
+    defer std.hot.box_put<ResonanceSim>(handle, move s)
+    resonance_set_phase(mut s, phase)
+}
+
+@export("blood_resonance_touch")
+pub fn resonance_touch_ev(handle: u64, kind: u32, x: f32, y: f32, c2: f32, s2: f32, amp: f32) {
+    let .Some(s) = std.hot.try_box_take<ResonanceSim>(handle) else { return }
+    defer std.hot.box_put<ResonanceSim>(handle, move s)
+    resonance_touch(mut s, kind, x, y, c2, s2, amp)
+}
+
+@export("blood_resonance_step")
+pub fn resonance_step_ev(handle: u64, dt: f32, w_pt: f32, h_pt: f32, scale: f32, safe_top: f32, mask_bottom: f32, dark: bool, high_contrast: bool, reduced: bool, cols: u32, rows: u32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<ResonanceSim>(handle) else { return 0 }
+    defer std.hot.box_put<ResonanceSim>(handle, move s)
+    resonance_step(mut s, dt, w_pt, h_pt, scale, safe_top, mask_bottom, dark, high_contrast, reduced, cols, rows, mut out)
+}

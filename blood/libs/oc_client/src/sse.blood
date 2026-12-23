@@ -1,0 +1,249 @@
+/// Pure incremental SSE framer, OpenCode V2 event parser, unwatched-event filter, and reconnect backoff.
+namespace oc_client
+
+pub const SSE_MIN_BACKOFF_MS: u64 = 250u64
+pub const SSE_MAX_BACKOFF_MS: u64 = 4_000u64
+pub const SSE_HEALTHY_INTERVAL_NS: u64 = 10_000_000_000u64
+
+/// Incremental Server-Sent Events line/frame decoder for chunk-oriented transports (handles LF,
+/// CRLF, comments, multi-line `data:` fields, and chunk boundaries with zero I/O).
+/// Note: `flush()` emits an unterminated trailing frame at EOF for lenient streams; strict
+/// HTML/RFC 8895 callers that discard trailing partial events at EOF should skip `flush()`.
+pub struct SseDecoder {
+    line_buf: Vec<u8> = []
+    event_name: str = ""
+    data_buf: str = ""
+    has_data: bool = false
+    last_id: str = ""
+}
+
+pub fn SseDecoder.new() -> SseDecoder {
+    SseDecoder {}
+}
+
+priv fn strip_optional_space(s: str) -> str {
+    if s.len() > 0u64 && s.byte(0u64) == ' ' { s[1u64..].clone() } else { s.clone() }
+}
+
+priv fn decoder_take_frame(mut d: SseDecoder) -> Option<SseFrame> {
+    if !d.has_data {
+        d.event_name = ""
+        return .None
+    }
+    let ev = if d.event_name.len() > 0u64 { d.event_name.clone() } else { "message" }
+    let frame = SseFrame { event: move ev, data: d.data_buf.clone(), id: d.last_id.clone() }
+    d.event_name = ""
+    d.data_buf = ""
+    d.has_data = false
+    .Some(move frame)
+}
+
+priv fn decoder_process_line(mut d: SseDecoder, line: str) -> Option<SseFrame> {
+    if line.len() == 0u64 {
+        return decoder_take_frame(mut d)
+    }
+    if line.byte(0u64) == ':' {
+        return .None
+    }
+    let colon = std.text.find_byte_in(line, 0u64, line.len(), ':')
+    let field = if colon < line.len() { line[0u64..colon].clone() } else { line.clone() }
+    let value = if colon < line.len() { strip_optional_space(line[colon + 1u64..].clone()) } else { "" }
+    if field == "data" {
+        if d.has_data { d.data_buf.push("\n") }
+        d.data_buf.push(value)
+        d.has_data = true
+    } else if field == "event" {
+        d.event_name = value
+    } else if field == "id" {
+        if !value.contains("\0") { d.last_id = value }
+    }
+    .None
+}
+
+/// Feeds an arbitrary byte chunk and returns any complete `SseFrame`s delimited by blank lines.
+pub fn SseDecoder.feed(mut d: SseDecoder, chunk: [u8]) -> Vec<SseFrame> {
+    let out: Vec<SseFrame> = []
+    for i in 0u64..chunk.len() {
+        let b = chunk[i]
+        if b == '\n' {
+            let n = d.line_buf.len()
+            if n > 0u64 && d.line_buf[n - 1u64] == '\r' {
+                d.line_buf.truncate(n - 1u64)
+            }
+            let line = std.text.from_utf8_slice(d.line_buf.view_of()) ?? ""
+            d.line_buf.clear()
+            if decoder_process_line(mut d, line) is .Some(frame) {
+                out.push(move frame)
+            }
+        } else {
+            d.line_buf.push(b)
+        }
+    }
+    out
+}
+
+/// Flushes any buffered trailing line and returns a pending frame at EOF, if present.
+pub fn SseDecoder.flush(mut d: SseDecoder) -> Option<SseFrame> {
+    if d.line_buf.len() > 0u64 {
+        let n = d.line_buf.len()
+        if d.line_buf[n - 1u64] == '\r' {
+            d.line_buf.truncate(n - 1u64)
+        }
+        let line = std.text.from_utf8_slice(d.line_buf.view_of()) ?? ""
+        d.line_buf.clear()
+        let _ = decoder_process_line(mut d, line)
+    }
+    decoder_take_frame(mut d)
+}
+
+/// Extracts the trimmed JSON payload from a single `data: ...` SSE line (for line-oriented transports).
+pub fn parse_sse_data_line(line_bytes: [u8]) -> Option<str> {
+    let line = std.text.from_utf8_slice(line_bytes) ?? return .None
+    if line.len() < 5u64 || !line.starts_with("data:") { return .None }
+    let payload = line[5u64..].trim()
+    if payload.len() == 0u64 { .None } else { .Some(payload) }
+}
+
+/// True when an SSE event type can be skipped on the fast path for unwatched/inactive sessions.
+pub fn sse_type_is_unwatched_noop(ev_type: str) -> bool {
+    ev_type.starts_with("session.text.")
+        || ev_type.starts_with("session.reasoning.")
+        || ev_type.starts_with("session.tool.")
+        || ev_type.starts_with("session.inbox.")
+        || ev_type == "session.step.streamed"
+        || ev_type == "session.step.ended"
+        || ev_type == "session.step.first-token"
+        || ev_type == "session.usage.updated"
+        || ev_type == "session.instructions.updated"
+}
+
+/// Computes `(sleep_ms, next_backoff_ms)` from the prior SSE outcome, stream duration, and clock.
+/// Short streams that emitted an event before failing (`Degraded` with `elapsed_ns < 10s`) still
+/// back off instead of resetting to 250 ms; jitter is deterministic from `now_ns`.
+pub fn sse_next_backoff(outcome: SseOutcome, elapsed_ns: u64, now_ns: u64, backoff_ms: u64) -> (u64, u64) {
+    let reset = match outcome {
+        .Healthy => true
+        .Degraded => elapsed_ns >= SSE_HEALTHY_INTERVAL_NS
+        .Transient | .Terminal => false
+    }
+    if reset {
+        return (SSE_MIN_BACKOFF_MS, SSE_MIN_BACKOFF_MS)
+    }
+    let base = if backoff_ms == 0u64 { SSE_MIN_BACKOFF_MS } else { backoff_ms }
+    let jitter = now_ns % (base / 4u64 + 1u64)
+    let wait_ms = base + jitter
+    let capped = if wait_ms < SSE_MAX_BACKOFF_MS { wait_ms } else { SSE_MAX_BACKOFF_MS }
+    let next = if base < SSE_MAX_BACKOFF_MS {
+        let doubled = base * 2u64
+        if doubled < SSE_MAX_BACKOFF_MS { doubled } else { SSE_MAX_BACKOFF_MS }
+    } else {
+        SSE_MAX_BACKOFF_MS
+    }
+    (capped, next)
+}
+
+/// Parses an OpenCode V2 JSON event payload (with optional SSE `event:` fallback name) into `WireEvent`.
+pub fn parse_wire_event(fallback_event: str, payload: str) -> WireEvent {
+    let .Some(env) = parse_json_str(payload) else { return .Unknown }
+    let direct_type = j_str(env, "type")
+    let ev_type = if direct_type.len() > 0u64 {
+        direct_type
+    } else if fallback_event.len() > 0u64 && fallback_event != "message" {
+        fallback_event.clone()
+    } else {
+        ""
+    }
+    if ev_type.len() == 0u64 { return .Unknown }
+    if ev_type == "server.connected" { return .ServerConnected }
+    if ev_type == "project.updated" { return .ProjectUpdated }
+
+    let data = if j_obj_get(env, "data") is .Some(d) {
+        d
+    } else if j_obj_get(env, "properties") is .Some(p) {
+        p
+    } else {
+        env.clone()
+    }
+    let sid = j_str_or(data, "sessionID", j_str(data, "session_id"))
+    if sid.len() == 0u64 {
+        if j_obj_get(data, "form") is .Some(fo) { sid = j_str(fo, "sessionID") }
+    }
+
+    if ev_type == "session.execution.started" {
+        return .SessionExecutionStarted { session_id: sid }
+    }
+    if ev_type == "session.execution.succeeded" || ev_type == "session.execution.failed" || ev_type == "session.execution.interrupted" {
+        let outcome = if ev_type == "session.execution.succeeded" {
+            "succeeded"
+        } else if ev_type == "session.execution.failed" {
+            "failed"
+        } else {
+            "interrupted"
+        }
+        return .SessionExecutionEnded { session_id: sid, outcome, reason: j_str(data, "reason") }
+    }
+    if ev_type == "session.text.delta" || ev_type == "session.reasoning.delta" {
+        let mid = j_str_or(data, "assistantMessageID", j_str(data, "messageID"))
+        let ord = j_i64_opt(data, "ordinal") ?? -1i64
+        let delta = j_str(data, "delta")
+        if ev_type == "session.reasoning.delta" {
+            return .SessionReasoningDelta { session_id: sid, message_id: mid, ordinal: ord, delta }
+        }
+        return .SessionTextDelta { session_id: sid, message_id: mid, ordinal: ord, delta }
+    }
+    if ev_type == "session.text.ended" || ev_type == "session.reasoning.ended" {
+        let mid = j_str_or(data, "assistantMessageID", j_str(data, "messageID"))
+        let ord = j_i64_opt(data, "ordinal") ?? -1i64
+        let text = j_str(data, "text")
+        if ev_type == "session.reasoning.ended" {
+            return .SessionReasoningEnded { session_id: sid, message_id: mid, ordinal: ord, text }
+        }
+        return .SessionTextEnded { session_id: sid, message_id: mid, ordinal: ord, text }
+    }
+    if ev_type == "session.tool.input.started" || ev_type == "session.tool.called"
+        || ev_type == "session.tool.success" || ev_type == "session.tool.failed"
+    {
+        let mid = j_str_or(data, "assistantMessageID", j_str(data, "messageID"))
+        let tid = j_str(data, "id")
+        let name = j_str(data, "name")
+        let phase = if ev_type == "session.tool.input.started" {
+            "input_started"
+        } else if ev_type == "session.tool.called" {
+            "called"
+        } else if ev_type == "session.tool.success" {
+            "success"
+        } else {
+            "failed"
+        }
+        let detail = ""
+        let input_json = ""
+        if j_obj_get(data, "input") is .Some(inp) {
+            input_json = inp.encode()
+            detail = summarize_tool_detail(inp)
+        }
+        let output = extract_tool_output(data)
+        let error = extract_error_text(data, "error")
+        return .SessionTool { session_id: sid, message_id: mid, tool_id: tid, name, phase, detail, input_json, output, error }
+    }
+    if ev_type == "session.renamed" {
+        return .SessionRenamed { session_id: sid, title: j_str(data, "title") }
+    }
+    if ev_type == "session.created" || ev_type == "session.forked" || ev_type == "session.deleted"
+        || ev_type == "session.archived" || ev_type == "session.unarchived" || ev_type == "session.moved"
+    {
+        return .SessionListChanged { session_id: sid }
+    }
+    if ev_type == "session.message.content.updated" || ev_type == "session.step.ended"
+        || ev_type == "session.step.failed" || ev_type == "session.compaction.ended"
+        || ev_type == "session.shell.started" || ev_type == "session.shell.ended"
+    {
+        return .SessionMessageChanged { session_id: sid }
+    }
+    if ev_type == "permission.asked" || ev_type == "permission.replied" {
+        return .PermissionChanged { session_id: sid }
+    }
+    if ev_type == "form.created" || ev_type == "form.replied" || ev_type == "form.cancelled" {
+        return .FormChanged { session_id: sid }
+    }
+    .Unknown
+}

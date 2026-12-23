@@ -1,0 +1,286 @@
+namespace opencode_ios
+
+/// Resonance field phases (matches ResonanceFieldState in opencode-ios 2c463b09).
+pub const RES_IDLE: u32 = 0
+pub const RES_PAIRING: u32 = 1
+pub const RES_CONNECTED: u32 = 2
+pub const RES_ERROR: u32 = 3
+
+const MU: f32 = 18.0f32
+const PITCH: f32 = 6.0f32
+const TAU: f32 = 6.2831853f32
+const PI: f32 = 3.14159265f32
+
+@derive(Copy)
+struct Spring {
+    val: f32
+    vel: f32
+    target: f32
+}
+
+fn spring_new(v: f32) -> Spring { Spring { val: v, vel: 0.0f32, target: v } }
+
+fn spring_step(mut s: Spring, dt: f32, k: f32, c: f32) {
+    let f = (s.target - s.val) * k - s.vel * c
+    s.vel += f * dt
+    s.val += s.vel * dt
+}
+
+fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn wrap_tau(x: f32) -> f32 {
+    let r = x
+    while r > PI { r -= TAU }
+    while r < -PI { r += TAU }
+    r
+}
+
+fn fast_exp(x: f32) -> f32 {
+    if x < -12.0f32 { return 0.0f32 }
+    if x > 0.0f32 { return 1.0f32 }
+    let a = -x
+    let a2 = a * a
+    1.0f32 / (1.0f32 + a + 0.5f32 * a2 + 0.1666f32 * a2 * a + 0.0416f32 * a2 * a2)
+}
+
+@derive(Copy)
+struct Ripple { x: f32, y: f32, time: f32, amp: f32 }
+
+@derive(Copy)
+struct Wake { x: f32, y: f32, c2: f32, s2: f32, time: f32, weight: f32 }
+
+pub struct ResonanceSim {
+    clock: f32
+    started: bool
+    phase: u32
+    enter_pairing: f32
+    enter_connected: f32
+    enter_error: f32
+    w_idle: Spring
+    w_pair: Spring
+    w_conn: Spring
+    w_err: Spring
+    mk_x: Spring
+    mk_y: Spring
+    vis: Spring
+    radius: Spring
+    mask_top: Spring
+    mask_bot: Spring
+    other: Spring
+    press: Spring
+    prog: Spring
+    theme: Spring
+    mark_phase: f32
+    comp_phase: f32
+    breath_phase: f32
+    finger_x: f32
+    finger_y: f32
+    ripples: Vec<Ripple>
+    wake: Vec<Wake>
+}
+
+pub fn resonance_new() -> ResonanceSim {
+    ResonanceSim {
+        clock: 0.0f32
+        started: false
+        phase: RES_IDLE
+        enter_pairing: -1000.0f32
+        enter_connected: -1000.0f32
+        enter_error: -1000.0f32
+        w_idle: spring_new(1.0f32)
+        w_pair: spring_new(0.0f32)
+        w_conn: spring_new(0.0f32)
+        w_err: spring_new(0.0f32)
+        mk_x: spring_new(195.0f32)
+        mk_y: spring_new(262.0f32)
+        vis: spring_new(1.0f32)
+        radius: spring_new(262.0f32)
+        mask_top: spring_new(58.0f32)
+        mask_bot: spring_new(492.0f32)
+        other: spring_new(0.0f32)
+        press: spring_new(0.0f32)
+        prog: spring_new(0.0f32)
+        theme: spring_new(1.0f32)
+        mark_phase: 0.0f32
+        comp_phase: 0.0f32
+        breath_phase: 0.0f32
+        finger_x: 195.0f32
+        finger_y: 400.0f32
+        ripples: []
+        wake: []
+    }
+}
+
+pub fn resonance_set_phase(mut s: ResonanceSim, phase: u32) {
+    if s.phase == phase { return }
+    s.phase = phase
+    s.w_idle.target = if phase == RES_IDLE { 1.0f32 } else { 0.0f32 }
+    s.w_pair.target = if phase == RES_PAIRING { 1.0f32 } else { 0.0f32 }
+    s.w_conn.target = if phase == RES_CONNECTED { 1.0f32 } else { 0.0f32 }
+    s.w_err.target = if phase == RES_ERROR { 1.0f32 } else { 0.0f32 }
+    if phase == RES_PAIRING { s.enter_pairing = s.clock; s.prog.target = 0.35f32; s.other.target = 1.0f32 }
+    else if phase == RES_CONNECTED { s.enter_connected = s.clock; s.prog.target = 1.0f32; s.other.target = 0.0f32 }
+    else if phase == RES_ERROR { s.enter_error = s.clock; s.prog.target = 0.0f32; s.other.target = 0.0f32 }
+    else { s.prog.target = 0.0f32; s.other.target = 0.0f32 }
+}
+
+pub fn resonance_touch(mut s: ResonanceSim, kind: u32, x: f32, y: f32, c2: f32, s2: f32, amp: f32) {
+    // kind: 0 = began, 1 = moved (comb), 2 = ended
+    s.finger_x = x
+    s.finger_y = y
+    if kind == 0 {
+        s.press.target = 1.0f32
+        s.ripples.push(Ripple { x, y, time: s.clock, amp: if amp > 0.0f32 { amp } else { 0.5f32 } })
+        while s.ripples.len() > 4 { let _ = try s.ripples.remove(0) }
+    } else if kind == 1 {
+        s.press.target = 1.0f32
+        if amp > 0.01f32 {
+            s.wake.push(Wake { x, y, c2, s2, time: s.clock, weight: amp })
+            while s.wake.len() > 24 { let _ = try s.wake.remove(0) }
+        }
+    } else {
+        s.press.target = 0.0f32
+        s.ripples.push(Ripple { x, y, time: s.clock, amp: if amp > 0.0f32 { amp } else { 0.85f32 } })
+        while s.ripples.len() > 4 { let _ = try s.ripples.remove(0) }
+    }
+}
+
+/// Steps the Resonance spring simulation and writes 39 float4 (156 f32) uniforms into `out`.
+pub fn resonance_step(
+    mut s: ResonanceSim,
+    dt_raw: f32,
+    w_pt: f32,
+    h_pt: f32,
+    scale: f32,
+    safe_top: f32,
+    mask_bottom_pt: f32,
+    dark: bool,
+    high_contrast: bool,
+    reduced: bool,
+    cols: u32,
+    rows: u32,
+    mut out: [f32]
+) -> u32 {
+    if out.len() < 156 { return 0u32 }
+    let w = if w_pt > 1.0f32 { w_pt } else { 390.0f32 }
+    let h = if h_pt > 1.0f32 { h_pt } else { 844.0f32 }
+    let sc = if scale > 0.5f32 { scale } else { 3.0f32 }
+    let calm = if reduced { 0.0f32 } else { 1.0f32 }
+
+    let mid_x = w * 0.5f32
+    let top_edge = if safe_top + 4.0f32 > 58.0f32 { safe_top + 4.0f32 } else { 58.0f32 }
+    let bot_edge = if mask_bottom_pt > top_edge + 120.0f32 { mask_bottom_pt } else { h * 0.58f32 }
+    let mark_y = top_edge + (bot_edge - top_edge) * 0.44f32
+    let rad_t = if s.phase == RES_PAIRING { 320.0f32 } else if s.phase == RES_CONNECTED { 330.0f32 } else { 262.0f32 }
+
+    s.mk_x.target = mid_x
+    s.mk_y.target = mark_y
+    s.mask_top.target = top_edge
+    s.mask_bot.target = bot_edge
+    s.radius.target = rad_t
+    s.vis.target = 1.0f32
+    s.theme.target = if dark { 1.0f32 } else { 0.0f32 }
+
+    if !s.started {
+        s.started = true
+        s.mk_x.val = mid_x; s.mk_y.val = mark_y
+        s.mask_top.val = top_edge; s.mask_bot.val = bot_edge
+        s.radius.val = 70.0f32 // opens smoothly from 70 matching ResonanceField.swift!
+        s.theme.val = s.theme.target
+        s.vis.val = 0.0f32
+    }
+
+    let dt = clamp_f(dt_raw, 0.001f32, 0.05f32)
+    s.clock += dt
+
+    // Exact spring constants from ResonanceTunables.swift (glide k=90 c=19, blend k=120 c=16, lock k=60 c=15.5, press k=80 c=17)
+    spring_step(mut s.w_idle, dt, 120.0f32, 16.0f32)
+    spring_step(mut s.w_pair, dt, 120.0f32, 16.0f32)
+    spring_step(mut s.w_conn, dt, 120.0f32, 16.0f32)
+    spring_step(mut s.w_err, dt, 120.0f32, 16.0f32)
+    spring_step(mut s.mk_x, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.mk_y, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.vis, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.radius, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.mask_top, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.mask_bot, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.other, dt, 90.0f32, 19.0f32)
+    spring_step(mut s.press, dt, 80.0f32, 17.0f32)
+    spring_step(mut s.prog, dt, 60.0f32, 15.5f32)
+    spring_step(mut s.theme, dt, 90.0f32, 19.0f32)
+
+    let wi = clamp_f(s.w_idle.val, 0.0f32, 2.0f32)
+    let wp = clamp_f(s.w_pair.val, 0.0f32, 2.0f32)
+    let p = clamp_f(s.prog.val, 0.0f32, 1.0f32)
+    let lock = p * p * (3.0f32 - 2.0f32 * p)
+    let omega = (1.25f32 * wi + 3.3f32 * wp + 0.2f32) * calm
+    s.mark_phase += omega * dt
+    if s.mark_phase > TAU * 100.0f32 { s.mark_phase -= TAU * 100.0f32 }
+    s.comp_phase += omega * (1.0f32 + 0.26f32 * (1.0f32 - lock)) * dt
+    let gap = wrap_tau(s.mark_phase - s.comp_phase)
+    s.comp_phase += gap * clamp_f(4.0f32 * lock * lock * dt, 0.0f32, 1.0f32)
+    s.breath_phase += 1.05f32 * calm * dt
+    if s.breath_phase > TAU { s.breath_phase -= TAU }
+
+    // Prune expired ripples/wake
+    let kr: Vec<Ripple> = []
+    for r in s.ripples { if s.clock - r.time < 4.5f32 { kr.push(r) } }
+    s.ripples = move kr
+    let kw: Vec<Wake> = []
+    for wk in s.wake { if s.clock - wk.time < 5.0f32 { kw.push(wk) } }
+    s.wake = move kw
+
+    // 0: res (w px, h px, k, time)
+    out[0] = w * sc; out[1] = h * sc; out[2] = sc; out[3] = s.clock * calm
+    // 1: mark (x, y, mu, dark)
+    out[4] = s.mk_x.val; out[5] = s.mk_y.val; out[6] = MU; out[7] = clamp_f(s.theme.val, 0.0f32, 1.0f32)
+    // 2: st (idle, pairing, connected, error)
+    out[8] = s.w_idle.val; out[9] = s.w_pair.val; out[10] = s.w_conn.val; out[11] = s.w_err.val
+    // 3: ev (since pairing, connected, error, progress)
+    out[12] = clamp_f(s.clock - s.enter_pairing, 0.0f32, 1000.0f32)
+    out[13] = clamp_f(s.clock - s.enter_connected, 0.0f32, 1000.0f32)
+    out[14] = clamp_f(s.clock - s.enter_error, 0.0f32, 1000.0f32)
+    out[15] = p
+    // 4: ph (mark, comp, breath, lock)
+    out[16] = s.mark_phase; out[17] = s.comp_phase; out[18] = s.breath_phase; out[19] = lock
+    // 5: sb (bx, by, pitch, vis)
+    out[20] = 2.0f32 * MU; out[21] = 2.5f32 * MU; out[22] = PITCH; out[23] = clamp_f(s.vis.val, 0.0f32, 1.0f32)
+    // 6: pb (computer xy, overlay, other presence)
+    out[24] = s.mk_x.val + 176.0f32; out[25] = s.mk_y.val - 396.0f32; out[26] = 0.0f32; out[27] = clamp_f(s.other.val, 0.0f32, 1.0f32)
+    // 7: mask (radius, top, bottom, 0)
+    out[28] = s.radius.val; out[29] = s.mask_top.val; out[30] = s.mask_bot.val; out[31] = 0.0f32
+    // 8: touch (fx, fy, press, viewfinder half)
+    out[32] = s.finger_x; out[33] = s.finger_y; out[34] = clamp_f(s.press.val, 0.0f32, 1.0f32); out[35] = 0.0f32
+    // 9: grid (cols, rows, origin x, origin y)
+    let ox = (s.mk_x.val / PITCH).to_i64().to_f32() + 1.0f32
+    let oy = (s.mk_y.val / PITCH).to_i64().to_f32() + 1.0f32
+    out[36] = cols.to_f32(); out[37] = rows.to_f32(); out[38] = ox; out[39] = oy
+    // 10: look (high contrast, 0, 0, 0)
+    out[40] = if high_contrast { 1.0f32 } else { 0.0f32 }; out[41] = 0.0f32; out[42] = 0.0f32; out[43] = 0.0f32
+
+    // 11..14: rip[4] (16 floats at offset 44)
+    for i in 0..4u64 {
+        let base = 44u64 + i * 4u64
+        if i < s.ripples.len() {
+            let r = s.ripples[i]
+            out[base] = r.x; out[base + 1] = r.y; out[base + 2] = s.clock - r.time; out[base + 3] = r.amp
+        } else {
+            out[base] = 0.0f32; out[base + 1] = 0.0f32; out[base + 2] = 0.0f32; out[base + 3] = 0.0f32
+        }
+    }
+    // 15..38: tp[24] (96 floats at offset 60)
+    for i in 0..24u64 {
+        let base = 60u64 + i * 4u64
+        if i < s.wake.len() {
+            let wk = s.wake[i]
+            let age = s.clock - wk.time
+            let wt = wk.weight * clamp_f(age / 0.08f32, 0.0f32, 1.0f32) * fast_exp(-age / 1.1f32)
+            out[base] = wk.x; out[base + 1] = wk.y; out[base + 2] = wk.c2 * wt; out[base + 3] = wk.s2 * wt
+        } else {
+            out[base] = 0.0f32; out[base + 1] = 0.0f32; out[base + 2] = 0.0f32; out[base + 3] = 0.0f32
+        }
+    }
+    156u32
+}

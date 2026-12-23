@@ -1,0 +1,272 @@
+/// Validated OpenCode V2 REST endpoint paths, ID checks, percent-encoding, and Basic auth.
+namespace oc_client
+
+/// Server-Sent Events stream endpoint.
+pub const SSE_PATH: str = "/api/event"
+
+/// Whether `c` is allowed inside an OpenCode `ses_...` identifier.
+pub fn is_session_id_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// Whether `s` is a valid standalone `ses_...` session identifier (length 20..=40).
+pub fn is_session_id_token(s: str) -> bool {
+    let n = s.len()
+    if n < 20u64 || n > 40u64 || !s.starts_with("ses_") { return false }
+    for k in 4u64..n {
+        if !is_session_id_char(s.byte(k)) { return false }
+    }
+    true
+}
+
+/// Whether `id` is a safe resource identifier (1..=128 ASCII letters, digits, `_`, or `-`).
+/// Rejects empty strings and path-traversal or delimiter characters.
+pub fn is_valid_id(id: str) -> bool {
+    let raw: [u8] = id
+    let n = raw.len()
+    if n == 0u64 || n > 128u64 { return false }
+    for i in 0u64..n {
+        let c = raw[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Percent-encodes bytes outside RFC 3986 unreserved `[A-Za-z0-9._~-]` as uppercase `%XX`,
+/// optionally keeping `/` separators intact.
+pub fn percent_encode(s: str, keep_slash: bool) -> str {
+    let out = ""
+    if !keep_slash {
+        std.enc.push_percent(mut out, s, std.enc.PercentSet.Component)
+        return out
+    }
+    let n = s.len()
+    let seg_start = 0u64
+    for i in 0u64..n {
+        if s.byte(i) == '/' {
+            if i > seg_start {
+                std.enc.push_percent(mut out, s[seg_start..i], std.enc.PercentSet.Component)
+            }
+            out.push("/")
+            seg_start = i + 1u64
+        }
+    }
+    if n > seg_start {
+        std.enc.push_percent(mut out, s[seg_start..n], std.enc.PercentSet.Component)
+    }
+    out
+}
+
+/// Percent-encodes a single URI query or path component (RFC 3986 unreserved preserved).
+pub fn percent_encode_component(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, std.enc.PercentSet.Component)
+    out
+}
+
+/// Builds an HTTP `Authorization: Basic ...` header value, trimming trailing ASCII whitespace
+/// from `password`. Returns `""` when `password` is empty after trimming.
+pub fn encode_basic_auth(username: str, password: str) -> str {
+    let end = password.len()
+    while end > 0u64 {
+        let b = password.byte(end - 1u64)
+        if b == '\n' || b == '\r' || b == ' ' || b == '\t' { end -= 1u64 } else { break }
+    }
+    if end == 0u64 { return "" }
+    let user = if username.len() > 0u64 { username } else { "opencode" }
+    let pair = std.text.with_capacity(user.len() + 1u64 + end)
+    pair.push(user)
+    pair.push(":")
+    pair.push(password[0u64..end])
+    let raw: [u8] = pair
+    let out = std.text.with_capacity(6u64 + ((raw.len() + 2u64) / 3u64) * 4u64)
+    out.push("Basic ")
+    std.enc.push_base64(mut out, raw, raw.len(), std.enc.Base64.Standard)
+    out
+}
+
+/// Returns the final non-empty `/`-delimited segment of `path`, or `""`.
+pub fn basename(path: str) -> str {
+    let end = path.len()
+    while end > 0u64 && path.byte(end - 1u64) == '/' { end -= 1u64 }
+    let start = end
+    while start > 0u64 && path.byte(start - 1u64) != '/' { start -= 1u64 }
+    if start >= end { "" } else { path[start..end].clone() }
+}
+
+/// Appends `?location%5Bdirectory%5D=<encoded>` when `directory` is non-empty.
+pub fn with_dir_query(base: str, directory: str) -> str {
+    if directory.len() > 0u64 {
+        "${base}?location%5Bdirectory%5D=${percent_encode_component(directory)}"
+    } else {
+        base.clone()
+    }
+}
+
+priv fn session_subpath(session_id: str, suffix: str) -> str {
+    if !is_valid_id(session_id) { return "" }
+    "/api/session/${session_id}${suffix}"
+}
+
+priv fn trim_ascii_ws(s: str) -> str {
+    let bytes: [u8] = s
+    let lo = 0u64
+    while lo < bytes.len() && (bytes[lo] == ' ' || bytes[lo] == '\t' || bytes[lo] == '\n' || bytes[lo] == '\r') {
+        lo += 1u64
+    }
+    let hi = bytes.len()
+    while hi > lo && (bytes[hi - 1u64] == ' ' || bytes[hi - 1u64] == '\t' || bytes[hi - 1u64] == '\n' || bytes[hi - 1u64] == '\r') {
+        hi -= 1u64
+    }
+    if lo >= hi { "" } else { s[lo..hi].clone() }
+}
+
+pub fn info_path() -> str { "/api/info" }
+pub fn location_path() -> str { "/api/location" }
+pub fn location_dir_path(directory: str) -> str { with_dir_query("/api/location", directory) }
+pub fn projects_path() -> str { "/api/project" }
+pub fn active_path() -> str { "/api/session/active" }
+pub fn create_session_path() -> str { "/api/session" }
+pub fn providers_path() -> str { "/api/provider" }
+pub fn mcp_path() -> str { "/api/mcp" }
+
+pub fn models_path(directory: str) -> str { with_dir_query("/api/model", directory) }
+pub fn agents_path(directory: str) -> str { with_dir_query("/api/agent", directory) }
+pub fn skills_path(directory: str) -> str { with_dir_query("/api/skill", directory) }
+pub fn commands_path(directory: str) -> str { with_dir_query("/api/command", directory) }
+pub fn permissions_path(directory: str) -> str { with_dir_query("/api/permission/request", directory) }
+pub fn forms_path(directory: str) -> str { with_dir_query("/api/form", directory) }
+
+/// List top-level non-archived sessions, newest first.
+pub fn sessions_path(limit: u64) -> str {
+    "/api/session?limit=${limit}&parentID=null&archived=false&order=desc"
+}
+
+/// List top-level archived sessions, newest first.
+pub fn sessions_archived_path(limit: u64) -> str {
+    "/api/session?limit=${limit}&parentID=null&archived=true&order=desc"
+}
+
+/// Search top-level non-archived sessions with RFC 3986 percent-encoded query.
+/// Falls back to `sessions_path(limit)` when the trimmed query is empty.
+pub fn sessions_search_path(limit: u64, query: str) -> str {
+    let q = trim_ascii_ws(query)
+    if q.len() == 0u64 { return sessions_path(limit) }
+    "/api/session?parentID=null&archived=false&limit=${limit}&search=${percent_encode_component(q)}"
+}
+
+/// Single-session endpoint, or `""` when `session_id` is invalid.
+pub fn session_path(session_id: str) -> str { session_subpath(session_id, "") }
+
+/// Newest-first message page endpoint, or `""` when `session_id` is invalid.
+pub fn messages_path(session_id: str, limit: u64) -> str {
+    if !is_valid_id(session_id) { return "" }
+    "/api/session/${session_id}/message?limit=${limit}&order=desc"
+}
+
+/// Cursor-paginated older message endpoint, or `""` when `session_id` is invalid or `cursor` is empty.
+/// Omits `order` because the server rejects combining `cursor` with `order`.
+pub fn messages_older_path(session_id: str, cursor: str, limit: u64) -> str {
+    if !is_valid_id(session_id) || cursor.len() == 0u64 { return "" }
+    let lim = if limit == 0u64 { 20u64 } else if limit > 200u64 { 200u64 } else { limit }
+    "/api/session/${session_id}/message?limit=${lim}&cursor=${percent_encode_component(cursor)}"
+}
+
+pub fn prompt_path(session_id: str) -> str { session_subpath(session_id, "/prompt") }
+pub fn interrupt_path(session_id: str) -> str { session_subpath(session_id, "/interrupt?resume=true") }
+pub fn session_view_path(session_id: str) -> str { session_subpath(session_id, "/view") }
+pub fn session_agent_path(session_id: str) -> str { session_subpath(session_id, "/agent") }
+pub fn session_model_path(session_id: str) -> str { session_subpath(session_id, "/model") }
+pub fn session_fork_path(session_id: str) -> str { session_subpath(session_id, "/fork") }
+pub fn session_compact_path(session_id: str) -> str { session_subpath(session_id, "/compact") }
+pub fn session_revert_stage_path(session_id: str) -> str { session_subpath(session_id, "/revert/stage") }
+pub fn session_revert_path(session_id: str) -> str { session_subpath(session_id, "/revert") }
+pub fn session_revert_commit_path(session_id: str) -> str { session_subpath(session_id, "/revert/commit") }
+pub fn session_diff_path(session_id: str) -> str { session_subpath(session_id, "/diff") }
+pub fn session_shell_path(session_id: str) -> str { session_subpath(session_id, "/shell") }
+pub fn session_command_path(session_id: str) -> str { session_subpath(session_id, "/command") }
+pub fn session_move_path(session_id: str) -> str { session_subpath(session_id, "/move") }
+pub fn session_inbox_path(session_id: str) -> str { session_subpath(session_id, "/inbox") }
+pub fn session_permissions_path(session_id: str) -> str { session_subpath(session_id, "/permission") }
+pub fn session_forms_path(session_id: str) -> str { session_subpath(session_id, "/form") }
+
+pub fn session_diff_context_path(session_id: str, context: u64) -> str {
+    if !is_valid_id(session_id) { return "" }
+    "/api/session/${session_id}/diff?context=${context}"
+}
+
+pub fn session_inbox_item_path(session_id: str, inbox_id: str) -> str {
+    if !is_valid_id(session_id) || !is_valid_id(inbox_id) { return "" }
+    "/api/session/${session_id}/inbox/${inbox_id}"
+}
+
+pub fn permission_reply_path(session_id: str, perm_id: str) -> str {
+    if !is_valid_id(session_id) || !is_valid_id(perm_id) { return "" }
+    "/api/session/${session_id}/permission/${perm_id}/reply"
+}
+
+pub fn form_reply_path(session_id: str, form_id: str) -> str {
+    if !is_valid_id(session_id) || !is_valid_id(form_id) { return "" }
+    "/api/session/${session_id}/form/${form_id}/reply"
+}
+
+pub fn form_path(session_id: str, form_id: str) -> str {
+    if !is_valid_id(session_id) || !is_valid_id(form_id) { return "" }
+    "/api/session/${session_id}/form/${form_id}"
+}
+
+pub fn worktree_path() -> str { "/api/worktree" }
+
+pub fn worktree_list_path(project_id: str, directory: str) -> str {
+    if project_id.len() > 0u64 {
+        return "/api/worktree?projectID=${percent_encode_component(project_id)}"
+    }
+    with_dir_query("/api/worktree", directory)
+}
+
+pub fn vcs_path(directory: str) -> str { with_dir_query("/api/vcs", directory) }
+
+pub fn vcs_working_diff_path(directory: str) -> str {
+    if directory.len() > 0u64 {
+        "/api/vcs/diff?location%5Bdirectory%5D=${percent_encode_component(directory)}&mode=working"
+    } else {
+        "/api/vcs/diff?mode=working"
+    }
+}
+
+pub fn fs_find_path(directory: str, query: str) -> str {
+    let q = percent_encode_component(query)
+    if directory.len() > 0u64 {
+        "/api/fs/find?location%5Bdirectory%5D=${percent_encode_component(directory)}&query=${q}"
+    } else {
+        "/api/fs/find?query=${q}"
+    }
+}
+
+/// Raw file read endpoint (`/api/fs/read/<encoded-segments>`), rejecting absolute paths,
+/// control characters, backslashes, and `.` / `..` traversal segments.
+pub fn fs_read_path(file_path: str, directory: str) -> str {
+    let n = file_path.len()
+    if n == 0u64 || file_path.byte(0u64) == '/' || file_path.byte(n - 1u64) == '/' { return "" }
+    for ci in 0u64..n {
+        let cb = file_path.byte(ci)
+        if cb < 0x20u8 || cb == 0x7Fu8 || cb == '\\' { return "" }
+    }
+    let out = "/api/fs/read"
+    let i = 0u64
+    let segs = 0u64
+    while i < n {
+        let sl = std.text.find_byte_in(file_path, i, n, '/')
+        if sl == i { return "" }
+        let seg = file_path[i..sl]
+        if seg == "." || seg == ".." { return "" }
+        out.push("/")
+        std.enc.push_percent(mut out, seg, std.enc.PercentSet.Component)
+        segs += 1u64
+        i = if sl < n { sl + 1u64 } else { n }
+    }
+    if segs == 0u64 { return "" }
+    with_dir_query(out, directory)
+}

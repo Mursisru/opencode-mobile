@@ -1,0 +1,803 @@
+/// Mobile state wrapper around the shared pure-Blood `oc_client.ClientState`.
+/// Owns multi-server persistence (v3/v4/v5), local pin/hide/mute/theme preferences,
+/// optimistic user prompt bubbles, and `EffectCmd` translation for the C-ABI bridge.
+namespace opencode_ios
+
+priv fn empty_state() -> State {
+    State {
+        version: 5
+        servers: []
+        active_server_id: ""
+        pinned_ids: []
+        hidden_ids: []
+        muted_ids: []
+        appearance: APPEAR_SYSTEM
+        theme_id: "system"
+        group_by: "status"
+        show_time: true
+        show_project: false
+        show_count: true
+        detail_level: "compact"
+        return_sends: true
+        haptics_enabled: true
+        open_at_launch: "last"
+        default_agent: ""
+        favorite_models: []
+        recent_models: []
+        hidden_models: []
+        hidden_providers: []
+        exp_agent_selection: false
+        exp_hide_models: false
+        exp_sound_effects: false
+        connecting: false
+        connected: false
+        sse_connected: false
+        connection_status: ""
+        error_banner: ""
+        loading_sessions: false
+        loading_messages: false
+        loading_archived: false
+        pairing_busy: false
+        pairing_error: ""
+        search_query: ""
+        active_session_id: ""
+        draft_directory: ""
+        projects: []
+        sessions: []
+        archived_sessions: []
+        running_ids: []
+        messages: []
+        models: []
+        agents: []
+        permissions: []
+        forms: []
+        server_tmp_dir: ""
+        pending_prompt_seq: 1
+    }
+}
+
+pub fn new_runtime(bytes: [u8]) -> Runtime {
+    let rt = Runtime {
+        core: oc_client.new_state(oc_client.ClientConfig { sessions_limit: 50u64, messages_limit: 80u64 })
+        state: empty_state()
+        effects: []
+        dirty_snapshot: false
+        pending_first: PromptOptions {}
+    }
+    if bytes.len() > 0u64 && bytes.len() < 262144u64 {
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        if text.len() > 0u64 {
+            let p5: Option<PersistedState> = try { .Some(std.json.decode<PersistedState>(text)?) } catch { std.json.Bad { .. } => .None }
+            if p5 is .Some(p) {
+                rt.state.servers = move p.servers
+                rt.state.active_server_id = move p.active_server_id
+                rt.state.pinned_ids = move p.pinned_ids
+                rt.state.hidden_ids = move p.hidden_ids
+                rt.state.muted_ids = move p.muted_ids
+                rt.state.appearance = p.appearance
+                if p.theme_id.len() > 0u64 { rt.state.theme_id = move p.theme_id }
+                if p.group_by.len() > 0u64 { rt.state.group_by = move p.group_by }
+                rt.state.show_time = p.show_time
+                rt.state.show_project = p.show_project
+                rt.state.show_count = p.show_count
+                if p.detail_level.len() > 0u64 { rt.state.detail_level = move p.detail_level }
+                rt.state.return_sends = p.return_sends
+                rt.state.haptics_enabled = p.haptics_enabled
+                if p.open_at_launch.len() > 0u64 { rt.state.open_at_launch = move p.open_at_launch }
+                rt.state.default_agent = move p.default_agent
+                rt.state.favorite_models = move p.favorite_models
+                rt.state.recent_models = move p.recent_models
+                rt.state.hidden_models = move p.hidden_models
+                rt.state.hidden_providers = move p.hidden_providers
+                rt.state.exp_agent_selection = p.exp_agent_selection
+                rt.state.exp_hide_models = p.exp_hide_models
+                rt.state.exp_sound_effects = p.exp_sound_effects
+                if p.pending_prompt_seq > 0u64 { rt.state.pending_prompt_seq = p.pending_prompt_seq }
+            } else {
+                let p4: Option<PersistedStateV4> = try { .Some(std.json.decode<PersistedStateV4>(text)?) } catch { std.json.Bad { .. } => .None }
+                if p4 is .Some(p) {
+                    rt.state.servers = move p.servers
+                    rt.state.active_server_id = move p.active_server_id
+                    rt.state.pinned_ids = move p.pinned_ids
+                    rt.state.hidden_ids = move p.hidden_ids
+                    rt.state.appearance = p.appearance
+                    if p.group_by.len() > 0u64 { rt.state.group_by = move p.group_by }
+                    rt.state.show_time = p.show_time
+                    rt.state.show_project = p.show_project
+                    rt.state.show_count = p.show_count
+                    if p.detail_level.len() > 0u64 { rt.state.detail_level = move p.detail_level }
+                    rt.dirty_snapshot = true
+                } else {
+                    let p3: Option<PersistedStateV3> = try { .Some(std.json.decode<PersistedStateV3>(text)?) } catch { std.json.Bad { .. } => .None }
+                    if p3 is .Some(p) {
+                        rt.state.servers = move p.servers
+                        rt.state.active_server_id = move p.active_server_id
+                        rt.state.pinned_ids = move p.pinned_ids
+                        rt.state.appearance = p.appearance
+                        rt.dirty_snapshot = true
+                    }
+                }
+            }
+        }
+    }
+    if rt.state.active_server_id.len() > 0u64 {
+        connect_active_server(mut rt, true)
+    }
+    rt
+}
+
+pub fn encode_snapshot(s: State) -> str {
+    std.json.encode(PersistedState {
+        version: 5
+        servers: s.servers.clone()
+        active_server_id: s.active_server_id.clone()
+        pinned_ids: s.pinned_ids.clone()
+        hidden_ids: s.hidden_ids.clone()
+        muted_ids: s.muted_ids.clone()
+        appearance: s.appearance
+        theme_id: s.theme_id.clone()
+        group_by: s.group_by.clone()
+        show_time: s.show_time
+        show_project: s.show_project
+        show_count: s.show_count
+        detail_level: s.detail_level.clone()
+        return_sends: s.return_sends
+        haptics_enabled: s.haptics_enabled
+        open_at_launch: s.open_at_launch.clone()
+        default_agent: s.default_agent.clone()
+        favorite_models: s.favorite_models.clone()
+        recent_models: s.recent_models.clone()
+        hidden_models: s.hidden_models.clone()
+        hidden_providers: s.hidden_providers.clone()
+        exp_agent_selection: s.exp_agent_selection
+        exp_hide_models: s.exp_hide_models
+        exp_sound_effects: s.exp_sound_effects
+        pending_prompt_seq: s.pending_prompt_seq
+    })
+}
+
+priv fn emit_effects(mut rt: Runtime, move fx: Vec<oc_client.ClientEffect>) {
+    let sid = rt.state.active_server_id.clone()
+    for ef in fx {
+        match ef {
+            .Http { tag, method, path, body, session_id, target_id } => {
+                if sid.len() > 0u64 && path.len() > 0u64 {
+                    rt.effects.push(EffectCmd {
+                        kind: "http", tag: tag.clone(), method: method.clone(), path: path.clone(),
+                        body: body.clone(), server_id: sid.clone(),
+                        session_id: session_id.clone(), target_id: target_id.clone()
+                    })
+                }
+            }
+            .SseConnect { path } => {
+                rt.effects.push(EffectCmd {
+                    kind: "sse_connect", tag: "sse", method: "GET", path: path.clone(),
+                    body: "", server_id: sid.clone(), session_id: "", target_id: ""
+                })
+            }
+            .SseDisconnect => {
+                rt.effects.push(EffectCmd {
+                    kind: "sse_disconnect", tag: "sse", method: "GET", path: oc_client.SSE_PATH.clone(),
+                    body: "", server_id: sid.clone(), session_id: "", target_id: ""
+                })
+            }
+        }
+    }
+}
+
+priv struct HttpSpec {
+    tag: str
+    method: str
+    path: str
+    body: str = ""
+    session_id: str = ""
+    target_id: str = ""
+}
+
+priv fn send_http(mut rt: Runtime, spec: HttpSpec) {
+    if rt.state.active_server_id.len() == 0u64 || spec.path.len() == 0u64 { return }
+    rt.effects.push(EffectCmd {
+        kind: "http", tag: spec.tag.clone(), method: spec.method.clone(), path: spec.path.clone(),
+        body: spec.body.clone(), server_id: rt.state.active_server_id.clone(),
+        session_id: spec.session_id.clone(), target_id: spec.target_id.clone()
+    })
+}
+
+priv fn contains_str(v: Vec<str>, target: str) -> bool {
+    for item in v { if item == target { return true } }
+    false
+}
+
+priv fn project_session(s: oc_client.SessionInfo, unread: bool) -> SessionInfo {
+    SessionInfo {
+        id: s.id.clone()
+        project_id: s.project_id.clone()
+        title: s.title.clone()
+        directory: s.directory.clone()
+        repo_name: oc_client.basename(s.directory)
+        updated_ms: s.updated_ms
+        idle_ms: s.idle_ms
+        viewed_ms: s.viewed_ms
+        pinned: false
+        hidden: false
+        muted: false
+        running: false
+        unread
+        attention: false
+        agent: s.agent.clone()
+        model_provider: s.model_provider.clone()
+        model_id: s.model_id.clone()
+        model_variant: s.model_variant.clone()
+        revert_message_id: s.revert_message_id.clone()
+        icon_color: ""
+        icon_url: ""
+        icon_override: ""
+    }
+}
+
+priv fn enrich_sessions(mut s: State) {
+    for i in 0u64..s.sessions.len() {
+        let sid = s.sessions[i].id.clone()
+        let pid = s.sessions[i].project_id.clone()
+        let dir = s.sessions[i].directory.clone()
+        s.sessions[i].pinned = contains_str(s.pinned_ids, sid)
+        s.sessions[i].hidden = contains_str(s.hidden_ids, sid)
+        s.sessions[i].muted = contains_str(s.muted_ids, sid)
+        s.sessions[i].running = contains_str(s.running_ids, sid)
+        let attn = for p in s.permissions { if p.session_id == sid { break true } } else { false }
+        let form_attn = for f in s.forms { if f.session_id == sid { break true } } else { false }
+        s.sessions[i].attention = attn || form_attn
+        for proj in s.projects {
+            if (pid.len() > 0u64 && proj.id == pid) || (dir.len() > 0u64 && proj.canonical == dir) {
+                if proj.name.len() > 0u64 { s.sessions[i].repo_name = proj.name.clone() }
+                if proj.icon_color.len() > 0u64 { s.sessions[i].icon_color = proj.icon_color.clone() }
+                if proj.icon_url.len() > 0u64 { s.sessions[i].icon_url = proj.icon_url.clone() }
+                if proj.icon_override.len() > 0u64 { s.sessions[i].icon_override = proj.icon_override.clone() }
+            }
+        }
+    }
+}
+
+priv fn sync_status_fields(mut rt: Runtime) {
+    rt.state.connecting = rt.core.connecting
+    rt.state.connected = rt.core.connected
+    rt.state.sse_connected = rt.core.sse_connected
+    rt.state.connection_status = rt.core.connection_status.clone()
+    rt.state.error_banner = rt.core.error_banner.clone()
+    rt.state.loading_sessions = rt.core.loading_sessions
+    rt.state.loading_messages = rt.core.loading_messages
+    rt.state.loading_archived = rt.core.loading_archived
+    rt.state.search_query = rt.core.search_query.clone()
+    rt.state.active_session_id = rt.core.active_session_id.clone()
+    rt.state.draft_directory = rt.core.draft_directory.clone()
+    rt.state.server_tmp_dir = rt.core.server_tmp_dir.clone()
+}
+
+priv fn sync_sessions_from_core(mut rt: Runtime, preserve_unread: bool) {
+    let out: Vec<SessionInfo> = []
+    for cs in rt.core.sessions {
+        let unread = cs.idle_ms > 0u64 && cs.idle_ms > cs.viewed_ms
+        if preserve_unread {
+            for prev in rt.state.sessions {
+                if prev.id == cs.id { unread = prev.unread; break }
+            }
+        }
+        out.push(project_session(cs, unread))
+    }
+    rt.state.sessions = move out
+    enrich_sessions(mut rt.state)
+}
+
+priv fn sync_archived_from_core(mut rt: Runtime) {
+    let out: Vec<SessionInfo> = []
+    for cs in rt.core.archived_sessions {
+        let unread = cs.idle_ms > 0u64 && cs.idle_ms > cs.viewed_ms
+        out.push(project_session(cs, unread))
+    }
+    rt.state.archived_sessions = move out
+}
+
+priv fn sync_all_from_core(mut rt: Runtime, preserve_unread: bool) {
+    sync_status_fields(mut rt)
+    rt.state.projects = rt.core.projects.clone()
+    rt.state.running_ids = rt.core.running_ids.clone()
+    rt.state.permissions = rt.core.permissions.clone()
+    rt.state.forms = rt.core.forms.clone()
+    rt.state.messages = rt.core.messages.clone()
+    rt.state.models = rt.core.models.clone()
+    rt.state.agents = rt.core.agents.clone()
+    sync_sessions_from_core(mut rt, preserve_unread)
+    sync_archived_from_core(mut rt)
+}
+
+priv fn sync_active_server_default_dir(mut rt: Runtime) {
+    rt.core.default_directory = ""
+    for srv in rt.state.servers {
+        if srv.id == rt.state.active_server_id && srv.default_directory.len() > 0u64 {
+            rt.core.default_directory = srv.default_directory.clone()
+            break
+        }
+    }
+}
+
+priv fn connect_active_server(mut rt: Runtime, clear: bool) {
+    if clear {
+        rt.pending_first = PromptOptions {}
+    }
+    sync_active_server_default_dir(mut rt)
+    let fx = oc_client.connect(mut rt.core, clear)
+    emit_effects(mut rt, move fx)
+    sync_all_from_core(mut rt, !clear)
+}
+
+priv fn prompt_options(arg: std.json.Value) -> PromptOptions {
+    let options = PromptOptions { now_ms: oc_client.j_u64(arg, "now_ms"), delivery: oc_client.j_str(arg, "delivery") }
+    let .Some(files) = arg.get_view("files") else { return options }
+    if !files.is_array() { return options }
+    for i in 0..files.len() {
+        let .Some(file) = files.at_view(i) else { continue }
+        let uri = if file.as_str() is .Some(s) { s } else { oc_client.j_str(file, "uri") }
+        if uri.len() == 0u64 { continue }
+        let name = oc_client.j_str(file, "name")
+        options.files.push(oc_client.PromptFile { uri, name })
+    }
+    options
+}
+
+priv fn enqueue_prompt(mut rt: Runtime, sid: str, text: str, options: PromptOptions) {
+    let seq = rt.state.pending_prompt_seq
+    rt.state.pending_prompt_seq += 1u64
+    rt.dirty_snapshot = true
+    let pid = oc_client.message_id(options.now_ms, seq)
+    let opt_files: Vec<oc_client.MessageAttachment> = []
+    for file in options.files { opt_files.push(file.attachment()) }
+    let msg = oc_client.MessageItem { id: pid.clone(), kind: "user", text: text.clone(), files: move opt_files }
+    rt.core.messages.push(msg.clone())
+    rt.state.messages.push(move msg)
+    let body = oc_client.encode_prompt_body(pid, text, options.files, options.delivery)
+    send_http(mut rt, HttpSpec { tag: "send_prompt", method: "POST", path: oc_client.prompt_path(sid), body, session_id: sid.clone(), target_id: pid })
+}
+
+priv fn upsert_server(mut rt: Runtime, srv: ServerConfig) {
+    for i in 0u64..rt.state.servers.len() {
+        if rt.state.servers[i].id == srv.id || rt.state.servers[i].url == srv.url {
+            rt.state.servers[i].name = srv.name.clone()
+            rt.state.servers[i].url = srv.url.clone()
+            rt.state.servers[i].username = srv.username.clone()
+            if srv.alternate_urls.len() > 0u64 { rt.state.servers[i].alternate_urls = srv.alternate_urls.clone() }
+            rt.dirty_snapshot = true
+            return
+        }
+    }
+    rt.state.servers.push(srv.clone())
+    rt.dirty_snapshot = true
+}
+
+priv fn apply_reduce_result(mut rt: Runtime, move res: oc_client.ReduceResult, preserve_unread: bool) {
+    if res.server_info_updated {
+        let friendly = oc_client.friendly_hostname(rt.core.server_hostname)
+        if friendly.len() == 0u64 { friendly = oc_client.friendly_name_from_urls(rt.core.server_urls) }
+        for i in 0u64..rt.state.servers.len() {
+            if rt.state.servers[i].id == rt.state.active_server_id {
+                rt.state.servers[i].version = rt.core.server_version.clone()
+                if friendly.len() > 0u64 && oc_client.is_opaque_server_name(rt.state.servers[i].name) {
+                    rt.state.servers[i].name = friendly.clone()
+                    rt.dirty_snapshot = true
+                }
+            }
+        }
+    }
+    if res.location_updated {
+        for i in 0u64..rt.state.servers.len() {
+            if rt.state.servers[i].id == rt.state.active_server_id {
+                rt.state.servers[i].default_directory = rt.core.default_directory.clone()
+            }
+        }
+    }
+    sync_all_from_core(mut rt, preserve_unread)
+    if res.unread_session_id.len() > 0u64 {
+        for i in 0u64..rt.state.sessions.len() {
+            if rt.state.sessions[i].id == res.unread_session_id { rt.state.sessions[i].unread = true }
+        }
+    }
+    emit_effects(mut rt, move res.effects)
+    if res.auto_prompt_session_id.len() > 0u64 && res.auto_prompt_text.len() > 0u64 {
+        let options = std.mem.replace(mut rt.pending_first, PromptOptions {})
+        enqueue_prompt(mut rt, res.auto_prompt_session_id, res.auto_prompt_text, options)
+    }
+}
+
+pub fn handle_action(mut rt: Runtime, kind: str, arg_bytes: [u8]) -> u32 {
+    let arg_opt = oc_client.parse_json_bytes(arg_bytes)
+    let arg = if arg_opt is .Some(v) { v } else { std.json.object().finish() }
+
+    if kind == "save_and_connect_server" {
+        let id = oc_client.j_str_or(arg, "id", oc_client.j_str(arg, "url"))
+        let name = oc_client.j_str(arg, "name")
+        let url = oc_client.j_str(arg, "url")
+        let username = oc_client.j_str_or(arg, "username", "opencode")
+        if url.len() == 0u64 { return 0 }
+        let display = if name.len() > 0u64 { name } else { url.clone() }
+        upsert_server(mut rt, ServerConfig {
+            id: id.clone(), name: display, url, username, alternate_urls: [],
+            default_directory: "", version: ""
+        })
+        rt.state.active_server_id = id
+        rt.state.pairing_busy = false
+        rt.state.pairing_error = ""
+        rt.dirty_snapshot = true
+        connect_active_server(mut rt, true)
+        return 3
+    }
+    if kind == "select_server" {
+        let id = oc_client.j_str(arg, "id")
+        if id.len() == 0u64 { return 0 }
+        rt.state.active_server_id = id
+        rt.dirty_snapshot = true
+        connect_active_server(mut rt, true)
+        return 3
+    }
+    if kind == "disconnect_server" {
+        let fx = oc_client.disconnect(mut rt.core)
+        emit_effects(mut rt, move fx)
+        rt.state.active_server_id = ""
+        sync_all_from_core(mut rt, false)
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "delete_server" {
+        let id = oc_client.j_str(arg, "id")
+        let removed = false
+        let kept: Vec<ServerConfig> = []
+        for srv in rt.state.servers {
+            if srv.id == id { removed = true } else { kept.push(srv.clone()) }
+        }
+        if removed {
+            rt.state.servers = move kept
+            if rt.state.active_server_id == id {
+                let fx = oc_client.disconnect(mut rt.core)
+                emit_effects(mut rt, move fx)
+                rt.state.active_server_id = ""
+                sync_all_from_core(mut rt, false)
+            }
+            rt.dirty_snapshot = true
+            return 3
+        }
+        return 0
+    }
+    if kind == "set_pairing_state" {
+        rt.state.pairing_busy = oc_client.j_bool(arg, "busy")
+        rt.state.pairing_error = oc_client.j_str(arg, "error")
+        return 1
+    }
+    if kind == "reconnect" {
+        if rt.state.active_server_id.len() == 0u64 { return 0 }
+        connect_active_server(mut rt, false)
+        return 1
+    }
+    if kind == "refresh_sessions" {
+        let fx = oc_client.refresh_sessions(mut rt.core)
+        emit_effects(mut rt, move fx)
+        sync_status_fields(mut rt)
+        return 1
+    }
+    if kind == "select_session" {
+        let id = oc_client.j_str(arg, "id")
+        if rt.state.active_session_id == id && rt.state.messages.len() > 0u64 { return 0 }
+        let unhid = false
+        let kept_h: Vec<str> = []
+        for hid in rt.state.hidden_ids {
+            if hid == id { unhid = true } else { kept_h.push(hid.clone()) }
+        }
+        if unhid {
+            rt.state.hidden_ids = move kept_h
+            rt.dirty_snapshot = true
+        }
+        let mark_idle = 0u64
+        for i in 0u64..rt.state.sessions.len() {
+            if rt.state.sessions[i].id == id && rt.state.sessions[i].unread {
+                rt.state.sessions[i].unread = false
+                mark_idle = rt.state.sessions[i].idle_ms
+            }
+        }
+        let fx = oc_client.select_session(mut rt.core, id, mark_idle)
+        emit_effects(mut rt, move fx)
+        sync_status_fields(mut rt)
+        rt.state.messages = []
+        enrich_sessions(mut rt.state)
+        return 1
+    }
+    if kind == "new_session" {
+        let dir = oc_client.j_str(arg, "directory")
+        if dir.len() == 0u64 { dir = oc_client.active_dir(rt.core) }
+        if dir.len() == 0u64 { dir = oc_client.find_session_dir(rt.core, rt.core.active_session_id) }
+        if dir.len() == 0u64 && rt.core.projects.len() > 0u64 { dir = rt.core.projects[0u64].canonical.clone() }
+        if dir.len() == 0u64 && rt.core.sessions.len() > 0u64 { dir = rt.core.sessions[0u64].directory.clone() }
+        send_http(mut rt, HttpSpec { tag: "create_session", method: "POST", path: oc_client.create_session_path(), body: oc_client.encode_create_session(dir) })
+        return 1
+    }
+    if kind == "send_prompt" {
+        let text = oc_client.j_str(arg, "text").trim()
+        if text.len() == 0u64 { return 0 }
+        let options = prompt_options(arg)
+        let sid = rt.core.active_session_id.clone()
+        if sid.len() == 0u64 {
+            let dir = oc_client.active_dir(rt.core)
+            if dir.len() == 0u64 && rt.core.projects.len() > 0u64 { dir = rt.core.projects[0u64].canonical.clone() }
+            rt.pending_first = move options
+            send_http(mut rt, HttpSpec { tag: "create_session_and_send", method: "POST", path: oc_client.create_session_path(), body: oc_client.encode_create_session(dir), target_id: text })
+            return 1
+        }
+        enqueue_prompt(mut rt, sid, text, options)
+        return 3
+    }
+    if kind == "interrupt" {
+        let sid = rt.core.active_session_id.clone()
+        if sid.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "interrupt", method: "POST", path: oc_client.interrupt_path(sid), session_id: sid })
+        return 1
+    }
+    if kind == "toggle_pin" {
+        oc_client.toggle_str_vec(mut rt.state.pinned_ids, oc_client.j_str(arg, "id"))
+        enrich_sessions(mut rt.state)
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "reorder_pin" {
+        let id = oc_client.j_str(arg, "id")
+        let raw_to = oc_client.j_u64(arg, "to_index")
+        if id.len() == 0u64 { return 0 }
+        let rest: Vec<str> = []
+        let found = false
+        for pid in rt.state.pinned_ids {
+            if pid == id { found = true } else { rest.push(pid.clone()) }
+        }
+        if !found { return 0 }
+        let clamped = if raw_to >= rest.len() { rest.len() } else { raw_to }
+        let next_pins: Vec<str> = []
+        for i in 0u64..rest.len() {
+            if i == clamped { next_pins.push(id.clone()) }
+            next_pins.push(rest[i].clone())
+        }
+        if clamped == rest.len() { next_pins.push(id) }
+        rt.state.pinned_ids = move next_pins
+        enrich_sessions(mut rt.state)
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "rename_session" {
+        let id = oc_client.j_str(arg, "id")
+        let title = oc_client.j_str(arg, "title").trim()
+        if id.len() == 0u64 || title.len() == 0u64 { return 0 }
+        for i in 0u64..rt.core.sessions.len() {
+            if rt.core.sessions[i].id == id { rt.core.sessions[i].title = title.clone() }
+        }
+        for i in 0u64..rt.state.sessions.len() {
+            if rt.state.sessions[i].id == id { rt.state.sessions[i].title = title.clone() }
+        }
+        send_http(mut rt, HttpSpec { tag: "rename_session", method: "PATCH", path: oc_client.session_path(id), body: oc_client.encode_rename_session(title), session_id: id })
+        return 1
+    }
+    if kind == "archive_session" {
+        let id = oc_client.j_str(arg, "id")
+        if id.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "archive_session", method: "PATCH", path: oc_client.session_path(id), body: oc_client.encode_archive_session(true), session_id: id })
+        return 1
+    }
+    if kind == "delete_session" {
+        let id = oc_client.j_str(arg, "id")
+        if id.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "delete_session", method: "DELETE", path: oc_client.session_path(id), session_id: id })
+        return 1
+    }
+    if kind == "reply_permission" {
+        let sid = oc_client.j_str(arg, "session_id")
+        let perm_id = oc_client.j_str(arg, "permission_id")
+        let decision = oc_client.j_str_or(arg, "decision", "once")
+        let message = oc_client.j_str(arg, "message")
+        if sid.len() == 0u64 || perm_id.len() == 0u64 { return 0 }
+        let kept: Vec<oc_client.PermissionReq> = []
+        for p in rt.core.permissions { if p.id != perm_id { kept.push(p.clone()) } }
+        rt.core.permissions = move kept
+        rt.state.permissions = rt.core.permissions.clone()
+        enrich_sessions(mut rt.state)
+        let body = if message.len() > 0u64 { oc_client.encode_permission_reply_with_message(decision, message) } else { oc_client.encode_permission_reply(decision) }
+        send_http(mut rt, HttpSpec { tag: "reply_permission", method: "POST", path: oc_client.permission_reply_path(sid, perm_id), body: move body, session_id: sid, target_id: perm_id })
+        return 1
+    }
+    if kind == "reply_form" {
+        let sid = oc_client.j_str(arg, "session_id")
+        let fid = oc_client.j_str(arg, "form_id")
+        let fkey = oc_client.j_str(arg, "field_key")
+        let fval = oc_client.j_str(arg, "value")
+        if sid.len() == 0u64 || fid.len() == 0u64 || fkey.len() == 0u64 { return 0 }
+        let kept: Vec<oc_client.FormReq> = []
+        for fm in rt.core.forms { if fm.id != fid { kept.push(fm.clone()) } }
+        rt.core.forms = move kept
+        rt.state.forms = rt.core.forms.clone()
+        enrich_sessions(mut rt.state)
+        send_http(mut rt, HttpSpec { tag: "reply_form", method: "POST", path: oc_client.form_reply_path(sid, fid), body: oc_client.encode_form_reply(fkey, fval), session_id: sid, target_id: fid })
+        return 1
+    }
+    if kind == "cancel_form" {
+        let sid = oc_client.j_str(arg, "session_id")
+        let fid = oc_client.j_str(arg, "form_id")
+        if sid.len() == 0u64 || fid.len() == 0u64 { return 0 }
+        let kept: Vec<oc_client.FormReq> = []
+        for fm in rt.core.forms { if fm.id != fid { kept.push(fm.clone()) } }
+        rt.core.forms = move kept
+        rt.state.forms = rt.core.forms.clone()
+        enrich_sessions(mut rt.state)
+        send_http(mut rt, HttpSpec { tag: "cancel_form", method: "DELETE", path: oc_client.form_path(sid, fid), session_id: sid, target_id: fid })
+        return 1
+    }
+    if kind == "select_model" {
+        let sid = rt.core.active_session_id.clone()
+        let prov = oc_client.j_str(arg, "provider_id")
+        let mid = oc_client.j_str(arg, "model_id")
+        let var = oc_client.j_str(arg, "variant")
+        if sid.len() == 0u64 || prov.len() == 0u64 || mid.len() == 0u64 { return 0 }
+        for i in 0u64..rt.core.sessions.len() {
+            if rt.core.sessions[i].id == sid {
+                rt.core.sessions[i].model_provider = prov.clone()
+                rt.core.sessions[i].model_id = mid.clone()
+                rt.core.sessions[i].model_variant = var.clone()
+            }
+        }
+        sync_sessions_from_core(mut rt, true)
+        oc_client.push_recent_str(mut rt.state.recent_models, "${prov}/${mid}", 8u64)
+        rt.dirty_snapshot = true
+        send_http(mut rt, HttpSpec { tag: "select_model", method: "POST", path: oc_client.session_model_path(sid), body: oc_client.encode_select_model(prov, mid, var), session_id: sid })
+        return 3
+    }
+    if kind == "select_agent" {
+        let sid = rt.core.active_session_id.clone()
+        let ag = oc_client.j_str(arg, "agent")
+        if sid.len() == 0u64 || ag.len() == 0u64 { return 0 }
+        for i in 0u64..rt.core.sessions.len() {
+            if rt.core.sessions[i].id == sid { rt.core.sessions[i].agent = ag.clone() }
+        }
+        sync_sessions_from_core(mut rt, true)
+        send_http(mut rt, HttpSpec { tag: "select_agent", method: "POST", path: oc_client.session_agent_path(sid), body: oc_client.encode_select_agent(ag), session_id: sid })
+        return 1
+    }
+    if kind == "fork_session" {
+        let sid = oc_client.j_str_or(arg, "id", rt.core.active_session_id)
+        if sid.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "fork_session", method: "POST", path: oc_client.session_fork_path(sid), body: oc_client.encode_fork(""), session_id: sid })
+        return 1
+    }
+    if kind == "compact_session" {
+        let sid = oc_client.j_str_or(arg, "id", rt.core.active_session_id)
+        if sid.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "compact_session", method: "POST", path: oc_client.session_compact_path(sid), body: "{}", session_id: sid })
+        return 1
+    }
+    if kind == "revert_stage" {
+        let sid = rt.core.active_session_id.clone()
+        let mid = oc_client.j_str(arg, "message_id")
+        if sid.len() == 0u64 || mid.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "revert_stage", method: "POST", path: oc_client.session_revert_stage_path(sid), body: oc_client.encode_revert_stage(mid), session_id: sid })
+        return 1
+    }
+    if kind == "revert_clear" {
+        let sid = rt.core.active_session_id.clone()
+        if sid.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "revert_clear", method: "DELETE", path: oc_client.session_revert_path(sid), session_id: sid })
+        return 1
+    }
+    if kind == "unarchive_session" {
+        let id = oc_client.j_str(arg, "id")
+        if id.len() == 0u64 { return 0 }
+        send_http(mut rt, HttpSpec { tag: "unarchive_session", method: "PATCH", path: oc_client.session_path(id), body: oc_client.encode_archive_session(false), session_id: id })
+        return 1
+    }
+    if kind == "load_archived" {
+        let fx = oc_client.load_archived(mut rt.core)
+        emit_effects(mut rt, move fx)
+        sync_status_fields(mut rt)
+        return 1
+    }
+    if kind == "toggle_mute" {
+        oc_client.toggle_str_vec(mut rt.state.muted_ids, oc_client.j_str(arg, "id"))
+        enrich_sessions(mut rt.state)
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "toggle_hide" {
+        oc_client.toggle_str_vec(mut rt.state.hidden_ids, oc_client.j_str(arg, "id"))
+        enrich_sessions(mut rt.state)
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "toggle_favorite_model" {
+        oc_client.toggle_str_vec(mut rt.state.favorite_models, oc_client.j_str(arg, "key"))
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "toggle_hidden_model" {
+        oc_client.toggle_str_vec(mut rt.state.hidden_models, oc_client.j_str(arg, "key"))
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "toggle_hidden_provider" {
+        oc_client.toggle_str_vec(mut rt.state.hidden_providers, oc_client.j_str(arg, "key"))
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "set_search" {
+        let q = oc_client.j_str(arg, "query")
+        if rt.core.search_query == q { return 0 }
+        rt.core.search_query = q
+        let fx = oc_client.refresh_sessions(mut rt.core)
+        emit_effects(mut rt, move fx)
+        sync_status_fields(mut rt)
+        return 1
+    }
+    if kind == "set_sidebar_prefs" {
+        if oc_client.j_has(arg, "group_by") { rt.state.group_by = oc_client.j_str_or(arg, "group_by", "status") }
+        if oc_client.j_has(arg, "show_time") { rt.state.show_time = oc_client.j_bool(arg, "show_time") }
+        if oc_client.j_has(arg, "show_project") { rt.state.show_project = oc_client.j_bool(arg, "show_project") }
+        if oc_client.j_has(arg, "show_count") { rt.state.show_count = oc_client.j_bool(arg, "show_count") }
+        if oc_client.j_has(arg, "detail_level") { rt.state.detail_level = oc_client.j_str_or(arg, "detail_level", "compact") }
+        if oc_client.j_has(arg, "theme_id") { rt.state.theme_id = oc_client.j_str_or(arg, "theme_id", "system") }
+        if oc_client.j_has(arg, "return_sends") { rt.state.return_sends = oc_client.j_bool(arg, "return_sends") }
+        if oc_client.j_has(arg, "haptics_enabled") { rt.state.haptics_enabled = oc_client.j_bool(arg, "haptics_enabled") }
+        if oc_client.j_has(arg, "open_at_launch") { rt.state.open_at_launch = oc_client.j_str_or(arg, "open_at_launch", "last") }
+        if oc_client.j_has(arg, "default_agent") { rt.state.default_agent = oc_client.j_str(arg, "default_agent") }
+        if oc_client.j_has(arg, "exp_agent_selection") { rt.state.exp_agent_selection = oc_client.j_bool(arg, "exp_agent_selection") }
+        if oc_client.j_has(arg, "exp_hide_models") { rt.state.exp_hide_models = oc_client.j_bool(arg, "exp_hide_models") }
+        if oc_client.j_has(arg, "exp_sound_effects") { rt.state.exp_sound_effects = oc_client.j_bool(arg, "exp_sound_effects") }
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "set_appearance" {
+        let v = oc_client.j_u64(arg, "value")
+        let next = if v == 1u64 { APPEAR_DARK } else if v == 2u64 { APPEAR_LIGHT } else { APPEAR_SYSTEM }
+        if rt.state.appearance == next { return 0 }
+        rt.state.appearance = next
+        rt.dirty_snapshot = true
+        return 3
+    }
+    if kind == "clear_error" {
+        rt.core.error_banner = ""
+        rt.state.error_banner = ""
+        return 1
+    }
+    0
+}
+
+pub fn handle_http_result(mut rt: Runtime, tag: str, session_id: str, target_id: str, status: u32, body: [u8]) -> u32 {
+    if tag == "create_session_and_send" && (status == 0u32 || status >= 400u32) {
+        rt.pending_first = PromptOptions {}
+    }
+    let res = oc_client.apply_http_result(mut rt.core, tag, session_id, target_id, status, body)
+    if !res.changed { return 0 }
+    apply_reduce_result(mut rt, move res, tag != "sessions")
+    if rt.dirty_snapshot { 3 } else { 1 }
+}
+
+pub fn handle_sse_status(mut rt: Runtime, connected: bool, err: str) -> u32 {
+    let is_reconnect = connected && rt.core.has_connected_sse && !rt.core.sse_connected
+    let status = if connected {
+        oc_client.SseStatus.Connected
+    } else {
+        oc_client.SseStatus.Disconnected { has_server: rt.state.active_server_id.len() > 0u64, error: err.clone() }
+    }
+    let _ = oc_client.apply_sse_status(mut rt.core, status)
+    if is_reconnect && rt.state.active_server_id.len() > 0u64 {
+        let fx = oc_client.refresh_sessions(mut rt.core)
+        emit_effects(mut rt, move fx)
+        let mfx = oc_client.refresh_active_session(mut rt.core)
+        emit_effects(mut rt, move mfx)
+    }
+    sync_status_fields(mut rt)
+    1
+}
+
+pub fn handle_sse_line(mut rt: Runtime, line_bytes: [u8]) -> u32 {
+    let res = oc_client.apply_sse_line(mut rt.core, line_bytes)
+    if !res.changed { return 0 }
+    apply_reduce_result(mut rt, move res, true)
+    1
+}

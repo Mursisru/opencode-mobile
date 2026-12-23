@@ -1,0 +1,547 @@
+/// Transport-agnostic OpenCode V2 client event-loop reducer.
+/// Never performs I/O; returns `ClientEffect` descriptions for the host transport to execute.
+namespace oc_client
+
+pub fn new_state(config: ClientConfig) -> ClientState {
+    ClientState { config }
+}
+
+priv fn push_get(mut fx: Vec<ClientEffect>, tag: str, path: str, session_id: str) {
+    if path.len() == 0u64 { return }
+    fx.push(.Http { tag: tag.clone(), method: "GET", path: path.clone(), body: "", session_id: session_id.clone(), target_id: "" })
+}
+
+priv fn prepend_session(mut list: Vec<SessionInfo>, move sess: SessionInfo) {
+    let next: Vec<SessionInfo> = Vec.with_capacity(list.len() + 1u64)
+    next.push(move sess)
+    for item in list { next.push(item.clone()) }
+    list = move next
+}
+
+pub fn active_dir(st: ClientState) -> str {
+    if st.draft_directory.len() > 0u64 { return st.draft_directory.clone() }
+    st.default_directory.clone()
+}
+
+pub fn find_session_dir(st: ClientState, session_id: str) -> str {
+    for sess in st.sessions {
+        if sess.id == session_id && sess.directory.len() > 0u64 { return sess.directory.clone() }
+    }
+    active_dir(st)
+}
+
+pub fn is_running(st: ClientState, session_id: str) -> bool {
+    for rid in st.running_ids { if rid == session_id { return true } }
+    false
+}
+
+pub fn has_attention(st: ClientState, session_id: str) -> bool {
+    for p in st.permissions { if p.session_id == session_id { return true } }
+    for f in st.forms { if f.session_id == session_id { return true } }
+    false
+}
+
+priv fn add_running(mut st: ClientState, sid: str) {
+    if sid.len() == 0u64 { return }
+    for r in st.running_ids { if r == sid { return } }
+    st.running_ids.push(sid.clone())
+}
+
+priv fn remove_running(mut st: ClientState, sid: str) {
+    let kept: Vec<str> = []
+    for r in st.running_ids { if r != sid { kept.push(r.clone()) } }
+    st.running_ids = move kept
+}
+
+priv fn ensure_assistant_message(mut st: ClientState, msg_id: str) -> u64 {
+    for i in 0u64..st.messages.len() {
+        if st.messages[i].id == msg_id && st.messages[i].kind == "assistant" { return i }
+    }
+    let idx = st.messages.len()
+    st.messages.push(MessageItem { id: msg_id.clone(), kind: "assistant", streaming: true })
+    idx
+}
+
+/// Begins connecting (or reconnecting when `clear == false`) and returns initial REST + SSE effects.
+pub fn connect(mut st: ClientState, clear: bool) -> Vec<ClientEffect> {
+    st.connecting = clear
+    if clear { st.connected = false }
+    st.sse_connected = false
+    st.connection_status = if clear { "Connecting" } else { "Reconnecting" }
+    st.error_banner = ""
+    st.loading_sessions = clear
+    if clear {
+        st.sessions = []
+        st.archived_sessions = []
+        st.messages = []
+        st.projects = []
+        st.running_ids = []
+        st.models = []
+        st.agents = []
+        st.permissions = []
+        st.forms = []
+        st.server_version = ""
+        st.server_hostname = ""
+        st.server_urls = []
+        st.server_tmp_dir = ""
+        st.active_session_id = ""
+        st.active_text_message_id = ""
+        st.active_text_ordinal = -1i64
+        st.draft_directory = ""
+        st.search_query = ""
+        st.loading_messages = false
+        st.loading_archived = false
+        st.has_connected_sse = false
+    }
+    let fx: Vec<ClientEffect> = []
+    push_get(mut fx, "info", info_path(), "")
+    push_get(mut fx, "location", location_path(), "")
+    push_get(mut fx, "projects", projects_path(), "")
+    push_get(mut fx, "sessions", sessions_path(st.config.sessions_limit), "")
+    push_get(mut fx, "active", active_path(), "")
+    fx.push(.SseConnect { path: SSE_PATH.clone() })
+    fx
+}
+
+/// Disconnects and clears live session state.
+pub fn disconnect(mut st: ClientState) -> Vec<ClientEffect> {
+    st.connected = false
+    st.connecting = false
+    st.sse_connected = false
+    st.connection_status = ""
+    st.sessions = []
+    st.messages = []
+    st.active_session_id = ""
+    let fx: Vec<ClientEffect> = []
+    fx.push(.SseDisconnect)
+    fx
+}
+
+priv fn append_refresh_sessions(mut st: ClientState, mut fx: Vec<ClientEffect>) {
+    st.loading_sessions = true
+    let path = sessions_search_path(st.config.sessions_limit, st.search_query)
+    push_get(mut fx, "sessions", path, "")
+    push_get(mut fx, "active", active_path(), "")
+}
+
+pub fn refresh_sessions(mut st: ClientState) -> Vec<ClientEffect> {
+    let fx: Vec<ClientEffect> = []
+    append_refresh_sessions(mut st, mut fx)
+    fx
+}
+
+pub fn load_archived(mut st: ClientState) -> Vec<ClientEffect> {
+    st.loading_archived = true
+    let fx: Vec<ClientEffect> = []
+    push_get(mut fx, "archived_sessions", sessions_archived_path(st.config.sessions_limit), "")
+    fx
+}
+
+priv fn append_load_session_messages(mut st: ClientState, session_id: str, mut fx: Vec<ClientEffect>) {
+    if session_id.len() == 0u64 {
+        st.messages = []
+        st.loading_messages = false
+        return
+    }
+    let mpath = messages_path(session_id, st.config.messages_limit)
+    if mpath.len() == 0u64 {
+        st.messages = []
+        st.loading_messages = false
+        return
+    }
+    st.loading_messages = true
+    push_get(mut fx, "messages", mpath, session_id)
+    let dir = find_session_dir(st, session_id)
+    if dir.len() > 0u64 {
+        push_get(mut fx, "permissions", permissions_path(dir), session_id)
+        push_get(mut fx, "forms", forms_path(dir), session_id)
+        push_get(mut fx, "models", models_path(dir), session_id)
+        push_get(mut fx, "agents", agents_path(dir), session_id)
+    }
+}
+
+pub fn load_session_messages(mut st: ClientState, session_id: str) -> Vec<ClientEffect> {
+    let fx: Vec<ClientEffect> = []
+    append_load_session_messages(mut st, session_id, mut fx)
+    fx
+}
+
+/// Emits catch-up GETs for the active session without clearing visible messages (for SSE reconnect).
+pub fn refresh_active_session(mut st: ClientState) -> Vec<ClientEffect> {
+    let fx: Vec<ClientEffect> = []
+    let sid = st.active_session_id.clone()
+    if sid.len() > 0u64 {
+        let had_msgs = st.messages.len() > 0u64
+        append_load_session_messages(mut st, sid, mut fx)
+        if had_msgs { st.loading_messages = false }
+    }
+    fx
+}
+
+/// Selects `session_id`, optionally emitting a `POST /view` effect when `mark_viewed_idle_ms > 0`.
+pub fn select_session(mut st: ClientState, session_id: str, mark_viewed_idle_ms: u64) -> Vec<ClientEffect> {
+    let fx: Vec<ClientEffect> = []
+    st.active_session_id = session_id.clone()
+    st.messages = []
+    if mark_viewed_idle_ms > 0u64 {
+        let vpath = session_view_path(session_id)
+        if vpath.len() > 0u64 {
+            fx.push(.Http { tag: "mark_viewed", method: "POST", path: vpath, body: encode_view_session(mark_viewed_idle_ms), session_id: session_id.clone(), target_id: "" })
+        }
+    }
+    append_load_session_messages(mut st, session_id, mut fx)
+    fx
+}
+
+/// Applies an HTTP response for a previously emitted `ClientEffect.Http`.
+pub fn apply_http_result(mut st: ClientState, tag: str, session_id: str, target_id: str, status: u32, body: [u8]) -> ReduceResult {
+    let res = ReduceResult {}
+    if status == 401u32 {
+        st.connecting = false
+        st.connected = false
+        st.loading_sessions = false
+        st.loading_messages = false
+        st.connection_status = "Sign-in failed"
+        st.error_banner = "Authentication failed (401). Check your password or re-pair."
+        res.changed = true
+        return res
+    }
+    if status == 0u32 || status >= 400u32 {
+        if tag == "info" || tag == "sessions" {
+            st.connecting = false
+            st.connected = false
+            st.loading_sessions = false
+            st.connection_status = "Offline"
+            st.error_banner = if status == 0u32 { "Unable to reach server." } else { "Server error (HTTP ${status})." }
+        } else if tag == "messages" {
+            st.loading_messages = false
+        } else if tag == "send_prompt" {
+            if target_id.len() > 0u64 {
+                let kept: Vec<MessageItem> = []
+                for m in st.messages { if m.id != target_id { kept.push(m.clone()) } }
+                st.messages = move kept
+            }
+            st.error_banner = if status == 0u32 { "Unable to send message." } else { "Request failed (HTTP ${status})." }
+        } else if tag == "create_session" || tag == "create_session_and_send" {
+            st.error_banner = if status == 0u32 { "Unable to create session." } else { "Request failed (HTTP ${status})." }
+        } else if tag == "reply_permission" {
+            st.error_banner = if status == 0u32 { "Unable to send permission reply." } else { "Permission reply failed (HTTP ${status})." }
+            let dir = find_session_dir(st, session_id)
+            if dir.len() > 0u64 { push_get(mut res.effects, "permissions", permissions_path(dir), session_id) }
+        } else if tag == "reply_form" || tag == "cancel_form" {
+            st.error_banner = if status == 0u32 { "Unable to send form reply." } else { "Form reply failed (HTTP ${status})." }
+            let dir = find_session_dir(st, session_id)
+            if dir.len() > 0u64 { push_get(mut res.effects, "forms", forms_path(dir), session_id) }
+        }
+        res.changed = true
+        return res
+    }
+
+    if tag == "info" {
+        st.connecting = false
+        st.connected = true
+        st.connection_status = ""
+        st.error_banner = ""
+        if decode_server_info(body) is .Some(info) {
+            st.server_version = move info.version
+            st.server_hostname = move info.hostname
+            st.server_urls = move info.urls
+            st.server_tmp_dir = move info.tmp_dir
+            res.server_info_updated = true
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "location" {
+        if parse_json_bytes(body) is .Some(v) {
+            let dir = j_str(v, "directory")
+            if dir.len() > 0u64 {
+                st.draft_directory = dir.clone()
+                st.default_directory = dir.clone()
+                res.location_updated = true
+                push_get(mut res.effects, "permissions", permissions_path(dir), "")
+                push_get(mut res.effects, "models", models_path(dir), "")
+                push_get(mut res.effects, "agents", agents_path(dir), "")
+            }
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "projects" {
+        st.projects = decode_projects(body)
+        res.changed = true
+        return res
+    }
+    if tag == "sessions" {
+        st.loading_sessions = false
+        st.connected = true
+        st.connecting = false
+        st.connection_status = ""
+        st.sessions = decode_sessions(body, SessionDecodeOptions {})
+        if st.active_session_id.len() == 0u64 && st.sessions.len() > 0u64 {
+            let first_id = st.sessions[0u64].id.clone()
+            st.active_session_id = first_id.clone()
+            append_load_session_messages(mut st, first_id, mut res.effects)
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "active" {
+        st.running_ids = decode_active_ids(body)
+        res.changed = true
+        return res
+    }
+    if tag == "messages" {
+        if session_id == st.active_session_id {
+            st.loading_messages = false
+            st.messages = coalesce_messages(decode_messages(body))
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "models" {
+        st.models = decode_models(body)
+        res.changed = true
+        return res
+    }
+    if tag == "agents" {
+        st.agents = decode_agents(body)
+        res.changed = true
+        return res
+    }
+    if tag == "archived_sessions" {
+        st.loading_archived = false
+        st.archived_sessions = decode_sessions(body, SessionDecodeOptions { allow_archived: true })
+        res.changed = true
+        return res
+    }
+    if tag == "unarchive_session" {
+        let kept: Vec<SessionInfo> = []
+        for s in st.archived_sessions { if s.id != session_id { kept.push(s.clone()) } }
+        st.archived_sessions = move kept
+        append_refresh_sessions(mut st, mut res.effects)
+        res.changed = true
+        return res
+    }
+    if tag == "fork_session" {
+        if decode_session_one(body, false) is .Some(sess) {
+            let new_id = sess.id.clone()
+            prepend_session(mut st.sessions, move sess)
+            st.active_session_id = new_id.clone()
+            append_load_session_messages(mut st, new_id, mut res.effects)
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "revert_stage" || tag == "revert_clear" {
+        append_load_session_messages(mut st, session_id, mut res.effects)
+        append_refresh_sessions(mut st, mut res.effects)
+        res.changed = true
+        return res
+    }
+    if tag == "permissions" {
+        st.permissions = decode_permissions(body)
+        res.changed = true
+        return res
+    }
+    if tag == "forms" {
+        st.forms = decode_forms(body)
+        res.changed = true
+        return res
+    }
+    if tag == "create_session" || tag == "create_session_and_send" {
+        if decode_session_one(body, false) is .Some(sess) {
+            let new_id = sess.id.clone()
+            prepend_session(mut st.sessions, move sess)
+            st.active_session_id = new_id.clone()
+            st.messages = []
+            if tag == "create_session_and_send" && target_id.len() > 0u64 {
+                res.auto_prompt_session_id = new_id
+                res.auto_prompt_text = target_id.clone()
+            }
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "delete_session" || tag == "archive_session" {
+        let kept: Vec<SessionInfo> = []
+        for s in st.sessions { if s.id != session_id { kept.push(s.clone()) } }
+        st.sessions = move kept
+        if st.active_session_id == session_id {
+            st.active_session_id = if st.sessions.len() > 0u64 { st.sessions[0u64].id.clone() } else { "" }
+            append_load_session_messages(mut st, st.active_session_id.clone(), mut res.effects)
+        }
+        res.changed = true
+        return res
+    }
+    if tag == "send_prompt" {
+        res.changed = true
+        return res
+    }
+    res
+}
+
+/// Applies an SSE connection lifecycle change.
+pub fn apply_sse_status(mut st: ClientState, status: SseStatus) -> bool {
+    match status {
+        .Connected => {
+            st.sse_connected = true
+            st.has_connected_sse = true
+            st.connected = true
+            st.connecting = false
+            st.connection_status = ""
+        }
+        .Disconnected { has_server, error } => {
+            st.sse_connected = false
+            if has_server {
+                st.connection_status = if error.len() > 0u64 { "Offline" } else { "Reconnecting" }
+            }
+        }
+    }
+    true
+}
+
+/// Applies a decoded `WireEvent` to `ClientState`.
+pub fn apply_wire_event(mut st: ClientState, move ev: WireEvent) -> ReduceResult {
+    let res = ReduceResult {}
+    match move ev {
+        .ServerConnected => {
+            st.sse_connected = true
+            st.connected = true
+            st.connecting = false
+            st.connection_status = ""
+            res.changed = true
+        }
+        .SessionExecutionStarted { session_id } => {
+            if session_id.len() > 0u64 {
+                add_running(mut st, session_id)
+                res.changed = true
+            }
+        }
+        .SessionExecutionEnded { session_id, outcome, reason } => {
+            if outcome == "interrupted" && reason == "superseded" { return res }
+            if session_id.len() > 0u64 {
+                remove_running(mut st, session_id.clone())
+                let is_active = session_id == st.active_session_id
+                if is_active {
+                    append_load_session_messages(mut st, session_id, mut res.effects)
+                } else {
+                    res.unread_session_id = session_id
+                }
+                res.changed = true
+            }
+        }
+        .SessionTextDelta { session_id, message_id, ordinal, delta } => {
+            if session_id.len() > 0u64 && session_id == st.active_session_id && message_id.len() > 0u64 && delta.len() > 0u64 {
+                let idx = ensure_assistant_message(mut st, message_id.clone())
+                let same_msg = st.active_text_message_id == message_id
+                if same_msg && ordinal >= 0i64 && st.active_text_ordinal >= 0i64 && ordinal != st.active_text_ordinal && st.messages[idx].text.len() > 0u64 {
+                    st.messages[idx].text.push("\n\n")
+                }
+                st.active_text_message_id = message_id
+                st.active_text_ordinal = ordinal
+                st.messages[idx].text.push(delta)
+                st.messages[idx].streaming = true
+                res.changed = true
+            }
+        }
+        .SessionTextEnded { session_id, message_id, ordinal, text } => {
+            if session_id.len() > 0u64 && session_id == st.active_session_id && message_id.len() > 0u64 {
+                let idx = ensure_assistant_message(mut st, message_id.clone())
+                let single_part = ordinal <= 0i64 && (st.active_text_message_id != message_id || st.active_text_ordinal <= 0i64)
+                if text.len() > 0u64 {
+                    if single_part {
+                        st.messages[idx].text = text
+                    } else if st.messages[idx].text.len() == 0u64 {
+                        st.messages[idx].text = text
+                    } else if !st.messages[idx].text.ends_with(text) {
+                        st.messages[idx].text.push("\n\n")
+                        st.messages[idx].text.push(text)
+                    }
+                }
+                st.messages[idx].streaming = false
+                res.changed = true
+            }
+        }
+        .SessionTool { session_id, message_id, tool_id, name, phase, detail, input_json, output, error } => {
+            if session_id.len() > 0u64 && session_id == st.active_session_id && message_id.len() > 0u64 && tool_id.len() > 0u64 {
+                let idx = ensure_assistant_message(mut st, message_id)
+                let found: Option<u64> = .None
+                for ti in 0u64..st.messages[idx].tools.len() {
+                    if st.messages[idx].tools[ti].id == tool_id { found = .Some(ti) }
+                }
+                let ti = if found is .Some(existing) {
+                    existing
+                } else {
+                    let n = st.messages[idx].tools.len()
+                    st.messages[idx].tools.push(ToolPart {
+                        id: tool_id
+                        name: if name.len() > 0u64 { name.clone() } else { "tool" }
+                        status: "running"
+                    })
+                    n
+                }
+                if phase == "called" {
+                    st.messages[idx].tools[ti].status = "running"
+                    if name.len() > 0u64 { st.messages[idx].tools[ti].name = name }
+                    if input_json.len() > 0u64 { st.messages[idx].tools[ti].input_json = input_json }
+                    if detail.len() > 0u64 { st.messages[idx].tools[ti].detail = detail }
+                } else if phase == "success" {
+                    st.messages[idx].tools[ti].status = "completed"
+                    if output.len() > 0u64 { st.messages[idx].tools[ti].output = output }
+                } else if phase == "failed" {
+                    st.messages[idx].tools[ti].status = "error"
+                    if output.len() > 0u64 { st.messages[idx].tools[ti].output = output }
+                    if error.len() > 0u64 { st.messages[idx].tools[ti].error = error }
+                }
+                res.changed = true
+            }
+        }
+        .SessionRenamed { session_id, title } => {
+            if session_id.len() > 0u64 && title.len() > 0u64 {
+                for i in 0u64..st.sessions.len() {
+                    if st.sessions[i].id == session_id { st.sessions[i].title = title.clone() }
+                }
+                res.changed = true
+            }
+        }
+        .SessionListChanged { .. } => {
+            append_refresh_sessions(mut st, mut res.effects)
+            res.changed = true
+        }
+        .SessionMessageChanged { session_id } => {
+            if session_id.len() > 0u64 && session_id == st.active_session_id {
+                append_load_session_messages(mut st, session_id, mut res.effects)
+                res.changed = true
+            }
+        }
+        .PermissionChanged { session_id } => {
+            let sid = if session_id.len() > 0u64 { session_id } else { st.active_session_id.clone() }
+            let dir = find_session_dir(st, sid)
+            if dir.len() > 0u64 {
+                push_get(mut res.effects, "permissions", permissions_path(dir), sid)
+            }
+            res.changed = true
+        }
+        .FormChanged { session_id } => {
+            let sid = if session_id.len() > 0u64 { session_id } else { st.active_session_id.clone() }
+            let dir = find_session_dir(st, sid)
+            if dir.len() > 0u64 {
+                push_get(mut res.effects, "forms", forms_path(dir), sid)
+            }
+            res.changed = true
+        }
+        .ProjectUpdated => {
+            push_get(mut res.effects, "projects", projects_path(), "")
+            res.changed = true
+        }
+        .SessionReasoningDelta { .. } | .SessionReasoningEnded { .. } | .Unknown => {}
+    }
+    res
+}
+
+/// Convenience helper for line-oriented SSE transports: parses one `data: ...` line and reduces it.
+pub fn apply_sse_line(mut st: ClientState, line_bytes: [u8]) -> ReduceResult {
+    let .Some(payload) = parse_sse_data_line(line_bytes) else { return ReduceResult {} }
+    apply_wire_event(mut st, parse_wire_event("", payload))
+}

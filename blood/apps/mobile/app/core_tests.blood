@@ -1,0 +1,174 @@
+namespace opencode_ios
+
+test "connect server emits initial V2 REST and SSE effects" {
+    let rt = new_runtime([])
+    assert(rt.state.servers.len() == 0)
+    assert(rt.state.active_server_id == "")
+    let arg = r#"{"id":"srv1","name":"Mac Studio","url":"http://100.121.46.52:4096","username":"opencode"}"#
+    let f = handle_action(mut rt, "save_and_connect_server", std.bytes.of_str(arg).view_of())
+    assert(f == 3)
+    assert(rt.state.servers.len() == 1)
+    assert(rt.state.active_server_id == "srv1")
+    assert(rt.effects.len() == 6)
+    let snap = encode_snapshot(rt.state)
+    let rt2 = new_runtime(std.bytes.of_str(snap).view_of())
+    assert(rt2.state.servers.len() == 1)
+    assert(rt2.state.servers[0].name == "Mac Studio")
+}
+
+test "decode sessions, messages, and SSE text delta streaming" {
+    let rt = new_runtime([])
+    let arg = r#"{"id":"srv1","name":"Mac","url":"http://127.0.0.1:4096"}"#
+    let _ = handle_action(mut rt, "save_and_connect_server", std.bytes.of_str(arg).view_of())
+    rt.effects.clear()
+
+    let sess_json = r#"{"data":[{"id":"ses_1","projectID":"p1","title":"Fix bug","time":{"updated":1700000000000,"idle":200,"viewed":100},"location":{"directory":"/Users/adam/repos/app"}}]}"#
+    let _ = handle_http_result(mut rt, "sessions", "", "", 200, std.bytes.of_str(sess_json).view_of())
+    assert(rt.state.sessions.len() == 1)
+    assert(rt.state.sessions[0].repo_name == "app")
+    assert(rt.state.sessions[0].unread)
+    assert(rt.state.active_session_id == "ses_1")
+
+    let msg_json = r#"{"data":[{"id":"m2","type":"assistant","content":[{"type":"text","text":"Done!"},{"type":"tool","id":"t1","name":"bash","state":{"status":"completed","input":{"command":"ls -la"}}}]},{"id":"m1","type":"user","text":"Hi"}]}"#
+    let _ = handle_http_result(mut rt, "messages", "ses_1", "", 200, std.bytes.of_str(msg_json).view_of())
+    assert(rt.state.messages.len() == 2)
+    assert(rt.state.messages[0].kind == "user")
+    assert(rt.state.messages[1].kind == "assistant")
+    assert(rt.state.messages[1].tools.len() == 1)
+    assert(rt.state.messages[1].tools[0].detail == "ls -la")
+
+    let sse = r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m3","delta":"Hello "}}"#
+    let _ = handle_sse_line(mut rt, std.bytes.of_str(sse).view_of())
+    assert(rt.state.messages.len() == 3)
+    assert(rt.state.messages[2].text == "Hello ")
+    let sse2 = r#"data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m3","delta":"world"}}"#
+    let _ = handle_sse_line(mut rt, std.bytes.of_str(sse2).view_of())
+    assert(rt.state.messages[2].text == "Hello world")
+
+    // Verify JSON snapshot schema includes expected flat keys for ObjC/Android hosts.
+    let encoded = std.json.encode(rt.state)
+    assert(encoded.contains(r#""active_session_id":"ses_1""#))
+    assert(encoded.contains(r#""repo_name":"app""#))
+    assert(encoded.contains(r#""text":"Hello world""#))
+}
+
+test "shared logic via client: variant sort, short name, friendly name" {
+    assert(oc_client.is_opaque_server_name("1106c1edd519"))
+    assert(oc_client.is_opaque_server_name("abc.trycloudflare.com"))
+    assert(!oc_client.is_opaque_server_name("Mac Studio"))
+    let urls: Vec<str> = ["http://127.0.0.1:4096", "http://mac-studio.tail12.ts.net:4096"]
+    assert(oc_client.friendly_name_from_urls(urls) == "mac-studio")
+
+    let vs: Vec<str> = ["high", "low", "default", "xhigh", "medium"]
+    let sv = oc_client.sort_variants(vs)
+    assert(sv.len() == 4)
+    assert(sv[0] == "low")
+    assert(sv[3] == "xhigh")
+    assert(oc_client.variant_label("xhigh") == "Extra High")
+    assert(oc_client.model_short_name("Claude Opus 4.5", "claude-opus-4-5", "anthropic") == "Opus 4.5")
+    assert(oc_client.model_short_name("Google Gemini 4 Cobalt M", "gemini-4-cobalt-m-eap", "console-google") == "Gemini 4 Cobalt M")
+    assert(oc_client.model_short_name("DeepSeek V4.1 Flash", "deepseek-v4.1", "deepseek") == "DeepSeek V4.1 Flash")
+    assert(oc_client.provider_display_title("console-google") == "Google")
+}
+
+test "resonance sim writes 156 uniforms and springs open" {
+    let sim = resonance_new()
+    let buf: [f32; 156] = [0.0f32; 156]
+    let n = resonance_step(mut sim, 0.016f32, 402.0f32, 874.0f32, 3.0f32, 54.0f32, 492.0f32, true, false, false, 70, 150, mut buf)
+    assert(n == 156u32)
+    assert(buf[6] == 18.0f32) // MU
+    assert(buf[22] == 6.0f32) // PITCH = MU / 3
+    let r0 = buf[28]
+    for _ in 0..30 {
+        let _ = resonance_step(mut sim, 0.016f32, 402.0f32, 874.0f32, 3.0f32, 54.0f32, 492.0f32, true, false, false, 70, 150, mut buf)
+    }
+    assert(buf[28] > r0) // radius opened outward from 70
+}
+
+test "audit regressions: msg_ id prefix, seq persistence, first-prompt attachments, sse reconnect catch-up" {
+    let rt = new_runtime("")
+    rt.state.active_server_id = "srv_1"
+    rt.core.default_directory = "/repo"
+    rt.core.active_session_id = ""
+    // First prompt with attachment when sid == ""
+    let _ = handle_action(mut rt, "send_prompt", r#"{"text":"look","now_ms":1700000000000,"files":["file:///tmp/a.png"]}"#)
+    assert rt.effects.len() == 1u64 && rt.effects[0u64].tag == "create_session_and_send"
+    rt.effects.clear()
+    let _ = handle_http_result(mut rt, "create_session_and_send", "", "look", 200u32, r#"{"data":{"id":"ses_new","title":"New","location":{"directory":"/repo"}}}"#)
+    let sent_found = false
+    for ef in rt.effects {
+        if ef.tag == "send_prompt" {
+            assert ef.target_id.starts_with("msg_")
+            assert ef.body.contains("file:///tmp/a.png")
+            sent_found = true
+        }
+    }
+    assert sent_found
+    // pending_prompt_seq persisted across snapshot round-trip
+    let snap = encode_snapshot(rt.state)
+    let rt2 = new_runtime(snap)
+    assert rt2.state.pending_prompt_seq == rt.state.pending_prompt_seq && rt2.state.pending_prompt_seq > 1u64
+    // SSE reconnect emits catch-up GETs
+    rt.effects.clear()
+    let _ = handle_sse_status(mut rt, true, "")
+    rt.effects.clear()
+    let _ = handle_sse_status(mut rt, false, "")
+    rt.effects.clear()
+    let _ = handle_sse_status(mut rt, true, "")
+    assert rt.effects.len() >= 2u64
+}
+
+test "pairing bridge reports required byte counts and never truncates" {
+    let tiny: [u8; 1] = [42]
+    let out: [u8; 256] = [0; 256]
+    assert fmt_normalize_origin("ftp://bad", mut out) == 0
+    assert fmt_parse_pairing("{}", mut out) == 0
+    let url = "HOST:4096/path"
+    let origin_len = fmt_normalize_origin(url, mut tiny)
+    assert origin_len == "http://host:4096".len() && tiny[0] == 42
+    assert fmt_normalize_origin(url, mut out) == origin_len
+    assert (std.text.from_utf8_slice(out[..origin_len]) ?? "") == "http://host:4096"
+    let input = "opencode://pair/abc?name=💻&url=Host"
+    let needed = fmt_parse_pairing(input, mut tiny)
+    assert needed > 1 && needed <= out.len() && tiny[0] == 42
+    assert fmt_parse_pairing(input, mut out) == needed
+    let text = std.text.from_utf8_slice(out[..needed]) ?? ""
+    assert oc_client.parse_pairing_json(text) is .Some(p) && p.name == "💻" && p.code == "abc"
+}
+
+test "activity bridge returns the full UTF-8 byte count for an undersized buffer" {
+    let input = r#"[{"name":"edit","file_path":"src/é.txt"},{"name":"execute"},{"name":"bash"},{"name":"grep"},{"name":"read"},{"name":"task","status":"error"}]"#
+    let initial: [u8; 512] = [42; 512]
+    let needed = fmt_activity_summary(input, mut initial)
+    assert needed > initial.len() && initial[0] == 42
+    let out: [u8; 1024] = [0; 1024]
+    assert needed <= out.len() && fmt_activity_summary(input, mut out) == needed
+    let text = std.text.from_utf8_slice(out[..needed]) ?? ""
+    assert text == oc_client.format_activity_summary_json(input)
+    let invalid: [u8; 1] = [255]
+    assert fmt_activity_summary(invalid, mut out) == 0
+}
+
+test "send_prompt carries named and legacy files through creation and defaults to idle delivery" {
+    let rt = new_runtime("")
+    rt.state.active_server_id = "srv_1"
+    rt.core.default_directory = "/repo"
+    let _ = handle_action(mut rt, "send_prompt", r#"{"text":"look","delivery":"queue","files":[{"uri":"file:///uploads/blob","name":"my photo.png"},"file:///uploads/a.txt",{}]}"#)
+    rt.effects.clear()
+    let _ = handle_http_result(mut rt, "create_session_and_send", "", "look", 200u32, r#"{"data":{"id":"ses_new","title":"New","location":{"directory":"/repo"}}}"#)
+    let sent = for ef in rt.effects {
+        if ef.tag == "send_prompt" {
+            assert ef.body.contains(r#""delivery":"queue""#)
+            assert ef.body.contains(r#""files":[{"uri":"file:///uploads/blob","name":"my photo.png"},{"uri":"file:///uploads/a.txt","name":"a.txt"}]"#)
+            break true
+        }
+    } else { false }
+    assert sent
+    assert rt.state.messages[0].files[0].name == "my photo.png" && rt.state.messages[0].files[0].is_image
+    rt.effects.clear()
+    let _ = handle_action(mut rt, "send_prompt", r#"{"text":"idle"}"#)
+    assert !rt.effects[0].body.contains("delivery") && !rt.effects[0].body.contains("files")
+    rt.effects.clear()
+    let _ = handle_action(mut rt, "send_prompt", r#"{"text":"now","delivery":"steer"}"#)
+    assert rt.effects[0].body.contains(r#""delivery":"steer""#)
+}

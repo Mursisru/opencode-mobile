@@ -1,0 +1,240 @@
+/// Shared `std.json.Cursor` and `std.json.Value` accessors for OpenCode V2 payloads.
+namespace oc_client
+
+// --- Cursor helpers (zero-DOM, single-pass friendly) ---
+
+pub fn json_valid_doc(bytes: [u8]) -> bool {
+    let c: std.json.Cursor = std.json.Cursor.new(bytes)
+    try {
+        c.skip_value()?
+        c.at_end()
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+pub fn json_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try {
+        c.get_field(key)?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn json_str_at(c: std.json.Cursor) -> str {
+    c.as_str() ?? ""
+}
+
+pub fn json_u64_at(c: std.json.Cursor) -> u64 {
+    try {
+        c.as_u64()?
+    } catch {
+        std.json.Bad { .. } => try {
+            let n: i64 = c.as_i64()?
+            if n < 0i64 { 0u64 } else { n.to_u64() }
+        } catch {
+            std.json.Bad { .. } => try {
+                let f: f64 = c.as_f64()?
+                if f <= 0.0 { 0u64 } else { f.to_u64() }
+            } catch {
+                std.json.Bad { .. } => 0u64
+            }
+        }
+    }
+}
+
+pub fn json_bool_at(c: std.json.Cursor) -> bool {
+    try {
+        c.as_bool()?
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+pub fn json_not_null(c: std.json.Cursor) -> bool {
+    try {
+        !(c.kind()? is .Null)
+    } catch {
+        std.json.Bad { .. } => true
+    }
+}
+
+pub fn json_str_field(c: std.json.Cursor, key: str) -> str {
+    match json_field(c, key) {
+        .Some(v) => json_str_at(v),
+        .None => ""
+    }
+}
+
+pub fn json_u64_field(c: std.json.Cursor, key: str) -> u64 {
+    match json_field(c, key) {
+        .Some(v) => json_u64_at(v),
+        .None => 0u64
+    }
+}
+
+pub fn json_field_nonzero_i64(c: std.json.Cursor, key: str) -> bool {
+    match json_field(c, key) {
+        .Some(v) => {
+            let n = try { v.as_i64()? } catch { std.json.Bad { .. } => 0i64 }
+            n != 0i64
+        }
+        .None => false
+    }
+}
+
+pub fn json_kind_is_array(c: std.json.Cursor) -> bool {
+    try {
+        c.kind()? is .Array
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+pub fn json_kind_is_str(c: std.json.Cursor) -> bool {
+    try {
+        c.kind()? is .Str
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+pub fn json_kind_is_object(c: std.json.Cursor) -> bool {
+    try {
+        c.kind()? is .Object
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+pub fn json_array_root(root: std.json.Cursor) -> Option<std.json.Cursor> {
+    if json_kind_is_array(root) { return .Some(root) }
+    match json_field(root, "data") {
+        .Some(v) => if json_kind_is_array(v) { .Some(v) } else { .None },
+        .None => .None
+    }
+}
+
+/// Evaluates whether a JSON status field (string or `{ type | state | status }`) represents running work.
+pub fn cursor_status_running(c: std.json.Cursor) -> bool {
+    let direct = json_str_at(c)
+    let status = if direct.len() > 0u64 {
+        direct
+    } else {
+        let kind = json_str_field(c, "type")
+        if kind.len() > 0u64 {
+            kind
+        } else {
+            let state = json_str_field(c, "state")
+            if state.len() > 0u64 { state } else { json_str_field(c, "status") }
+        }
+    }
+    status_is_running(status)
+}
+
+// --- Value helpers (tolerant DOM access for REST & SSE envelopes) ---
+
+pub fn parse_json_bytes(bytes: [u8]) -> Option<std.json.Value> {
+    if bytes.len() == 0u64 { return .None }
+    try {
+        .Some(std.json.Value.parse_bytes(bytes)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn parse_json_str(text: str) -> Option<std.json.Value> {
+    if text.len() == 0u64 { return .None }
+    try {
+        .Some(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn j_str(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(f) {
+        if f.as_str() is .Some(s) { return s }
+    }
+    ""
+}
+
+pub fn j_str_or(v: std.json.Value, key: str, fallback: str) -> str {
+    let s = j_str(v, key)
+    if s.len() > 0u64 { s } else { fallback.clone() }
+}
+
+pub fn j_bool(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(f) {
+        if f.as_bool() is .Some(b) { return b }
+    }
+    false
+}
+
+pub fn j_u64(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(f) {
+        if f.as_u64() is .Some(n) { return n }
+        if f.as_i64() is .Some(i) {
+            if i >= 0i64 { return i.to_u64() }
+        }
+        if f.as_f64() is .Some(d) {
+            if d >= 0.0 { return d.to_u64() }
+        }
+    }
+    0u64
+}
+
+pub fn j_i64_opt(v: std.json.Value, key: str) -> Option<i64> {
+    if v.get_view(key) is .Some(f) {
+        if f.as_i64() is .Some(i) { return .Some(i) }
+        if f.as_u64() is .Some(u) { return .Some(u.to_i64()) }
+    }
+    .None
+}
+
+pub fn j_has(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(f) { !f.is_null() } else { false }
+}
+
+pub fn j_obj_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        let d = v.get(key)?
+        if d.is_null() { .None } else { .Some(d) }
+    } catch {
+        NotFound {} => .None
+    }
+}
+
+pub fn j_unwrap_data(v: std.json.Value) -> std.json.Value {
+    try {
+        let d = v.get("data")?
+        if !d.is_null() { return d }
+        v.clone()
+    } catch {
+        NotFound {} => v.clone()
+    }
+}
+
+priv fn append_json_strings(arr: std.json.Value, mut out: Vec<str>) {
+    if !arr.is_array() { return }
+    for i in 0..arr.len() {
+        if arr.at_view(i) is .Some(item) {
+            if item.as_str() is .Some(s) { out.push(s) }
+        }
+    }
+}
+
+pub fn j_str_vec(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(arr) { append_json_strings(arr, mut out) }
+    out
+}
+
+pub fn j_value_status_running(v: std.json.Value) -> bool {
+    if v.as_str() is .Some(s) { return status_is_running(s) }
+    let kind = j_str(v, "type")
+    if kind.len() > 0u64 { return status_is_running(kind) }
+    let state = j_str(v, "state")
+    if state.len() > 0u64 { return status_is_running(state) }
+    status_is_running(j_str(v, "status"))
+}

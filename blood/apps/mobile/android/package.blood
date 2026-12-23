@@ -1,0 +1,12 @@
+/// Standalone native Android entry (zero Java/Kotlin/JNI/C).
+/// UPSTREAM-BLOCKER: ANDROID-01 (`--cdylib --target android-arm64`) & ANDROID-02 (`pkg/ui/android` Vulkan + ANativeActivity).
+/// Added to `workspace.blood` once those two upstream targets land.
+Package {
+    name: "opencode_android"
+    deps: [
+        Dep { name: "opencode_ios", allow_ffi: true },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.tokens" },
+    ]
+    ffi: Ffi { symbols: ["ANativeActivity_onCreate", "blood_android_*"] }
+}

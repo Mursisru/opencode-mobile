@@ -1,0 +1,8 @@
+/// Shared pure-Blood OpenCode V2 client library (protocol DTOs, URL/path builders,
+/// JSON encode/decode helpers, SSE framing/event parser, and transport-agnostic state reducer).
+/// Zero FFI and zero I/O capabilities (`caps: []`), depending only on `std`.
+Package {
+    name: "oc_client"
+    version: "0.1.0"
+    caps: []
+}

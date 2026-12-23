@@ -1,0 +1,13 @@
+{
+  "name": "OpenCode Blood",
+  "project": "OpenCodeBlood.xcodeproj",
+  "scheme": "OpenCodeBlood",
+  "teamId": "5NZ4Q7NXJ4",
+  "appId": "6788226734",
+  "bundleId": "ai.opencode.mobilecode",
+  "marketingVersion": "5.6.6",
+  "configuration": "Release",
+  "destination": "generic/platform=iOS",
+  "buildDirectory": "build/testflight",
+  "buildNumberFiles": ["ios/Info.plist"]
+}

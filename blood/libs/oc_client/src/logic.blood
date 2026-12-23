@@ -1,0 +1,327 @@
+/// Pure domain and presentation-neutral client helpers shared across frontends.
+namespace oc_client
+
+/// Whether a normalized status string represents active/running session work.
+pub fn status_is_running(status: str) -> bool {
+    status == "running" || status == "busy" || status == "active" || status == "working" || status == "streaming"
+}
+
+/// Whether `interval_ns` has elapsed since `last_ns` at monotonic timestamp `now_ns`.
+pub fn deadline_elapsed(last_ns: u64, interval_ns: u64, now_ns: u64) -> bool {
+    last_ns == 0u64 || now_ns < last_ns || now_ns - last_ns >= interval_ns
+}
+
+/// Remaining milliseconds (at least 1) until `last_ns + interval_ns`.
+pub fn deadline_wait_ms(last_ns: u64, interval_ns: u64, now_ns: u64) -> u64 {
+    if deadline_elapsed(last_ns, interval_ns, now_ns) { return 1u64 }
+    let rem_ns = interval_ns - (now_ns - last_ns)
+    std.num.max(1u64, (rem_ns + 999_999u64) / 1_000_000u64)
+}
+
+/// Generates a deterministic-format client message ID (`msg_<12 hex ms><14 hex nonce>`)
+/// so inbox and transcript echoes can match their own submissions even for duplicate text.
+pub fn message_id(ms: u64, nonce: u64) -> str {
+    let id = "msg_"
+    std.text.push_hex_u64(mut id, (ms * 4096u64 + 1u64) & 0xffffffffffffu64, 12u64)
+    std.text.push_hex_u64(mut id, nonce & 0xffffffffffffffu64, 14u64)
+    id
+}
+
+/// Compact relative age string (`"now"`, `"5m"`, `"2h"`, `"3d"`, `"2w"`, `"4mo"`, `"1y"`).
+pub fn session_age(now_ms: u64, updated_ms: u64) -> str {
+    if updated_ms == 0u64 { return "" }
+    let delta: u64 = if now_ms > updated_ms { now_ms - updated_ms } else { 0u64 }
+    if delta < 60_000u64 { return "now" }
+    if delta < 3_600_000u64 { return "${delta / 60_000u64}m" }
+    if delta < 86_400_000u64 { return "${delta / 3_600_000u64}h" }
+    let days = delta / 86_400_000u64
+    if days < 7u64 { return "${days}d" }
+    if days < 35u64 { return "${days / 7u64}w" }
+    if days / 30u64 < 12u64 { return "${days / 30u64}mo" }
+    let years = days / 365u64
+    "${if years < 1u64 { 1u64 } else { years }}y"
+}
+
+/// Human-friendly provider label from an OpenCode provider ID.
+pub fn provider_display_title(provider_id: str) -> str {
+    if provider_id.len() == 0u64 { return "Other" }
+    let k = provider_id.lower()
+    if k.starts_with("console-") { k = k[8u64..].clone() }
+    if k == "anthropic" || k == "claude-agent" { return "Anthropic" }
+    if k == "openai" { return "OpenAI" }
+    if k == "google" || k.starts_with("google-ai") { return "Google" }
+    if k == "google-vertex" { return "Google Vertex" }
+    if k == "opencode" { return "OpenCode" }
+    if k == "opencode-go" { return "OpenCode Go" }
+    if k == "xai" { return "xAI" }
+    if k == "deepseek" { return "DeepSeek" }
+    if k == "github-copilot" { return "GitHub Copilot" }
+    if k == "openrouter" { return "OpenRouter" }
+    if k == "amazon-bedrock" { return "Amazon Bedrock" }
+    if k == "mistral" { return "Mistral" }
+    if k == "moonshotai" { return "Moonshot AI" }
+    if k == "groq" { return "Groq" }
+    provider_id.clone()
+}
+
+priv fn is_generic_tier(tok: str) -> bool {
+    let t = tok.lower()
+    t == "pro" || t == "flash" || t == "mini" || t == "nano" || t == "lite" || t == "fast"
+        || t == "ultrafast" || t == "ultra" || t == "max" || t == "plus" || t == "turbo"
+        || t == "large" || t == "medium" || t == "small" || t == "coder" || t == "code"
+        || t == "instruct" || t == "chat" || t == "thinking" || t == "reasoning"
+        || t == "preview" || t == "experimental" || t == "free" || t == "open"
+        || t == "super" || t == "lightning" || t == "spark" || t == "latest"
+}
+
+priv fn is_alpha_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn first_word(s: str) -> str {
+    let i = 0u64
+    while i < s.len() && s.byte(i) != ' ' && s.byte(i) != ':' && s.byte(i) != '/' { i += 1u64 }
+    s[0u64..i].clone()
+}
+
+priv fn trim_sep_left(s: str) -> str {
+    let i = 0u64
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == ':' || s.byte(i) == '/' || s.byte(i) == '-') {
+        i += 1u64
+    }
+    s[i..].clone()
+}
+
+/// Short display name for a model, stripping redundant vendor/family prefixes when unambiguous.
+pub fn model_short_name(name: str, model_id: str, provider_id: str) -> str {
+    let s = name.trim()
+    if s.len() == 0u64 {
+        let leaf = basename(model_id)
+        return if leaf.len() > 0u64 { leaf } else { "Model" }
+    }
+    let vendors: Vec<str> = [
+        provider_display_title(provider_id),
+        "OpenCode Zen", "OpenCode", "GitHub Copilot", "OpenRouter", "Amazon Bedrock", "Amazon",
+        "Google Vertex", "Google", "Anthropic", "OpenAI", "Meta AI", "Meta", "Microsoft",
+        "Azure", "xAI", "Cohere", "Alibaba", "Moonshot AI", "Moonshot", "Zhipu AI",
+        "Fireworks AI", "NVIDIA", "DeepSeek", "Mistral AI", "Mistral"
+    ]
+    let sl = s.lower()
+    for v in vendors {
+        let vl = v.lower()
+        if vl.len() == 0u64 || sl.len() <= vl.len() { continue }
+        if !sl.starts_with(vl) { continue }
+        let sep = s.byte(vl.len())
+        if sep != ' ' && sep != ':' && sep != '/' { continue }
+        let rem = trim_sep_left(s[vl.len() + 1u64..].clone())
+        let fw = first_word(rem)
+        if fw.len() == 0u64 || !is_alpha_byte(fw.byte(0u64)) || is_generic_tier(fw) { continue }
+        if sep == ' ' && (vl == "deepseek" || vl == "mistral") {
+            let all_a = for bi in 0u64..fw.len() { if !is_alpha_byte(fw.byte(bi)) { break false } } else { true }
+            if !all_a { continue }
+        }
+        s = move rem
+        break
+    }
+    let fams: Vec<str> = ["Claude", "Gemini", "Mistral", "DeepSeek", "Grok", "Llama", "Qwen"]
+    let sl2 = s.lower()
+    for fam in fams {
+        let fl = fam.lower()
+        if sl2.len() > fl.len() + 1u64 && sl2.starts_with(fl) && s.byte(fl.len()) == ' ' {
+            let rem = trim_sep_left(s[fl.len() + 1u64..].clone())
+            let fw = first_word(rem)
+            let all_a = fw.len() > 0u64
+            for bi in 0u64..fw.len() { if !is_alpha_byte(fw.byte(bi)) { all_a = false; break } }
+            if all_a && !is_generic_tier(fw) { s = move rem }
+            break
+        }
+    }
+    s
+}
+
+/// Cleans a `/api/info` `hostname` into a readable machine label (strips `.local` / `.ts.net` suffix; empty if opaque).
+pub fn friendly_hostname(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() == 0u64 { return "" }
+    let lower = s.lower()
+    let cut = s.len()
+    if lower.ends_with(".local") && cut > 6u64 {
+        cut -= 6u64
+    } else if lower.ends_with(".lan") && cut > 4u64 {
+        cut -= 4u64
+    } else if lower.ends_with(".ts.net") {
+        let dot = 0u64
+        while dot < s.len() && s.byte(dot) != '.' { dot += 1u64 }
+        if dot > 0u64 { cut = dot }
+    }
+    let label = s[0u64..cut].trim()
+    if is_opaque_server_name(label) { "" } else { label }
+}
+
+/// Extracts a clean machine label from `/api/info` `urls` (first `.ts.net` or `.local` host's first label).
+pub fn friendly_name_from_urls(urls: Vec<str>) -> str {
+    for u in urls {
+        let start = 0u64
+        for i in 0u64..u.len() {
+            if i + 2u64 < u.len() && u.byte(i) == ':' && u.byte(i + 1u64) == '/' && u.byte(i + 2u64) == '/' {
+                start = i + 3u64
+                break
+            }
+        }
+        let end = start
+        while end < u.len() && u.byte(end) != '/' && u.byte(end) != ':' && u.byte(end) != '?' {
+            end += 1u64
+        }
+        if end <= start { continue }
+        let host = u[start..end].clone()
+        let lower = host.lower()
+        if lower.ends_with(".ts.net") || lower.ends_with(".local") {
+            let dot = 0u64
+            while dot < host.len() && host.byte(dot) != '.' { dot += 1u64 }
+            if dot > 0u64 { return host[0u64..dot].clone() }
+        }
+    }
+    ""
+}
+
+/// True if `name` looks like an opaque tunnel hash or `trycloudflare.com` host.
+pub fn is_opaque_server_name(name: str) -> bool {
+    let lower = name.lower()
+    if lower.len() == 0u64 || lower.contains("trycloudflare.com") || lower.contains("opencode.ai") || lower.contains(".opencode.") || lower.contains("tunnel") || lower.ends_with(".lan") || lower.ends_with(".local") || lower.contains("://") {
+        return true
+    }
+    if lower.len() >= 12u64 {
+        let all_hex = for i in 0u64..lower.len() {
+            let b = lower.byte(i)
+            let is_h = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || b == '-'
+            if !is_h { break false }
+        } else { true }
+        if all_hex { return true }
+    }
+    false
+}
+
+pub fn variant_label(v: str) -> str {
+    let k = v.lower()
+    if k.len() == 0u64 || k == "default" { return "Default" }
+    if k == "none" { return "Off" }
+    if k == "minimal" { return "Minimal" }
+    if k == "low" { return "Low" }
+    if k == "medium" { return "Medium" }
+    if k == "high" { return "High" }
+    if k == "xhigh" { return "Extra High" }
+    if k == "max" { return "Max" }
+    if k == "ultra" { return "Ultra" }
+    v.clone()
+}
+
+pub fn variant_rank(v: str) -> u64 {
+    let k = v.lower()
+    if k == "none" { return 1u64 }
+    if k == "minimal" { return 2u64 }
+    if k == "low" { return 3u64 }
+    if k == "medium" { return 4u64 }
+    if k == "high" { return 5u64 }
+    if k == "xhigh" { return 6u64 }
+    if k == "max" { return 7u64 }
+    if k == "ultra" { return 8u64 }
+    100u64
+}
+
+pub fn sort_variants(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in raw {
+        if v.len() > 0u64 && v.lower() != "default" {
+            out.push(v.clone())
+        }
+    }
+    let i = 1u64
+    while i < out.len() {
+        let j = i
+        while j > 0u64 && variant_rank(out[j - 1u64]) > variant_rank(out[j]) {
+            let tmp = out[j - 1u64].clone()
+            out[j - 1u64] = out[j].clone()
+            out[j] = move tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Folds consecutive tool-only assistant steps into the following assistant reply in the same turn.
+pub fn coalesce_messages(raw: Vec<MessageItem>) -> Vec<MessageItem> {
+    let out: Vec<MessageItem> = []
+    let pending: Vec<ToolPart> = []
+    let pending_id = ""
+    for it in raw {
+        let is_asst = it.kind == "assistant"
+        if is_asst && it.text.len() == 0u64 && it.error_message.len() == 0u64 && it.tools.len() > 0u64 {
+            if pending_id.len() == 0u64 { pending_id = it.id.clone() }
+            for t in it.tools { pending.push(t.clone()) }
+            continue
+        }
+        if is_asst && pending.len() > 0u64 {
+            let combined: Vec<ToolPart> = []
+            for t in pending { combined.push(t.clone()) }
+            for t in it.tools { combined.push(t.clone()) }
+            out.push(MessageItem {
+                id: it.id.clone()
+                kind: it.kind.clone()
+                text: it.text.clone()
+                tools: move combined
+                error_message: it.error_message.clone()
+                streaming: it.streaming
+                shell_command: it.shell_command.clone()
+                shell_status: it.shell_status.clone()
+                model_id: it.model_id.clone()
+                model_variant: it.model_variant.clone()
+            })
+            pending.clear()
+            pending_id = ""
+            continue
+        }
+        if pending.len() > 0u64 {
+            let moved: Vec<ToolPart> = []
+            for t in pending { moved.push(t.clone()) }
+            out.push(MessageItem {
+                id: if pending_id.len() > 0u64 { pending_id.clone() } else { "tools" }
+                kind: "assistant"
+                tools: move moved
+            })
+            pending.clear()
+            pending_id = ""
+        }
+        out.push(it.clone())
+    }
+    if pending.len() > 0u64 {
+        out.push(MessageItem {
+            id: if pending_id.len() > 0u64 { pending_id } else { "tools" }
+            kind: "assistant"
+            tools: move pending
+        })
+    }
+    out
+}
+
+/// Toggles `value` inside a string list (removing if present, appending if non-empty and absent).
+pub fn toggle_str_vec(mut v: Vec<str>, value: str) {
+    let removed = false
+    let kept: Vec<str> = []
+    for item in v {
+        if item == value { removed = true } else { kept.push(item.clone()) }
+    }
+    if !removed && value.len() > 0u64 { kept.push(value.clone()) }
+    v = move kept
+}
+
+/// Moves `value` to the front of `v` and trims to `max_len` items.
+pub fn push_recent_str(mut v: Vec<str>, value: str, max_len: u64) {
+    if value.len() == 0u64 || max_len == 0u64 { return }
+    let next: Vec<str> = [value.clone()]
+    for item in v {
+        if next.len() >= max_len { break }
+        if item != value { next.push(item.clone()) }
+    }
+    v = move next
+}

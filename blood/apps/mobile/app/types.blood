@@ -1,0 +1,188 @@
+namespace opencode_ios
+
+/// Appearance modes: 0 = system, 1 = dark, 2 = light.
+pub const APPEAR_SYSTEM: u8 = 0
+pub const APPEAR_DARK: u8 = 1
+pub const APPEAR_LIGHT: u8 = 2
+
+@derive(std.Json)
+pub struct ServerConfig {
+    id: str
+    name: str
+    url: str
+    username: str
+    alternate_urls: Vec<str>
+    default_directory: str
+    version: str
+}
+
+/// Mobile session row extending `oc_client.SessionInfo` with local UI flags and icon metadata.
+@derive(std.Json)
+pub struct SessionInfo {
+    id: str
+    project_id: str
+    title: str
+    directory: str
+    repo_name: str
+    updated_ms: u64
+    idle_ms: u64
+    viewed_ms: u64
+    pinned: bool
+    hidden: bool
+    muted: bool
+    running: bool
+    unread: bool
+    attention: bool
+    agent: str
+    model_provider: str
+    model_id: str
+    model_variant: str
+    revert_message_id: str
+    icon_color: str
+    icon_url: str
+    icon_override: str
+}
+
+@derive(std.Json)
+pub struct EffectCmd {
+    kind: str
+    tag: str
+    method: str
+    path: str
+    body: str
+    server_id: str
+    session_id: str
+    target_id: str
+}
+
+/// Persisted on disk (NO passwords or auth headers — those stay strictly in platform keystore).
+@derive(std.Json)
+pub struct PersistedState {
+    version: u8
+    servers: Vec<ServerConfig>
+    active_server_id: str
+    pinned_ids: Vec<str>
+    hidden_ids: Vec<str>
+    muted_ids: Vec<str>
+    appearance: u8
+    theme_id: str
+    group_by: str
+    show_time: bool
+    show_project: bool
+    show_count: bool
+    detail_level: str
+    return_sends: bool
+    haptics_enabled: bool
+    open_at_launch: str
+    default_agent: str
+    favorite_models: Vec<str>
+    recent_models: Vec<str>
+    hidden_models: Vec<str>
+    hidden_providers: Vec<str>
+    exp_agent_selection: bool
+    exp_hide_models: bool
+    exp_sound_effects: bool
+    pending_prompt_seq: u64 = 1u64
+}
+
+/// Legacy v4 snapshot for seamless upgrade without losing paired servers.
+@derive(std.Json)
+pub struct PersistedStateV4 {
+    version: u8
+    servers: Vec<ServerConfig>
+    active_server_id: str
+    pinned_ids: Vec<str>
+    hidden_ids: Vec<str>
+    appearance: u8
+    group_by: str
+    show_time: bool
+    show_project: bool
+    show_count: bool
+    detail_level: str
+}
+
+/// Legacy v3 snapshot for seamless upgrade.
+@derive(std.Json)
+pub struct PersistedStateV3 {
+    version: u8
+    servers: Vec<ServerConfig>
+    active_server_id: str
+    pinned_ids: Vec<str>
+    appearance: u8
+}
+
+/// Flat JSON snapshot serialized across `blood_app_state_json` to iOS ObjC and Android hosts.
+/// Wire DTO fields reuse `oc_client.*` directly with identical snake_case JSON schemas.
+@derive(std.Json)
+pub struct State {
+    version: u8
+    servers: Vec<ServerConfig>
+    active_server_id: str
+    pinned_ids: Vec<str>
+    hidden_ids: Vec<str>
+    muted_ids: Vec<str>
+    appearance: u8
+    theme_id: str
+
+    // Sidebar, timeline & composer preferences
+    group_by: str
+    show_time: bool
+    show_project: bool
+    show_count: bool
+    detail_level: str
+    return_sends: bool
+    haptics_enabled: bool
+    open_at_launch: str
+    default_agent: str
+    favorite_models: Vec<str>
+    recent_models: Vec<str>
+    hidden_models: Vec<str>
+    hidden_providers: Vec<str>
+    exp_agent_selection: bool
+    exp_hide_models: bool
+    exp_sound_effects: bool
+
+    // Connection & sync status
+    connecting: bool
+    connected: bool
+    sse_connected: bool
+    connection_status: str
+    error_banner: str
+    loading_sessions: bool
+    loading_messages: bool
+    loading_archived: bool
+    pairing_busy: bool
+    pairing_error: str
+
+    // Navigation & UI state
+    search_query: str
+    active_session_id: str
+    draft_directory: str
+
+    // Live server data
+    projects: Vec<oc_client.ProjectInfo>
+    sessions: Vec<SessionInfo>
+    archived_sessions: Vec<SessionInfo>
+    running_ids: Vec<str>
+    messages: Vec<oc_client.MessageItem>
+    models: Vec<oc_client.ModelOption>
+    agents: Vec<oc_client.AgentOption>
+    permissions: Vec<oc_client.PermissionReq>
+    forms: Vec<oc_client.FormReq>
+    server_tmp_dir: str
+    pending_prompt_seq: u64
+}
+
+pub struct PromptOptions {
+    pub files: Vec<oc_client.PromptFile> = []
+    pub delivery: str = ""
+    pub now_ms: u64 = 0
+}
+
+pub struct Runtime {
+    core: oc_client.ClientState
+    state: State
+    effects: Vec<EffectCmd>
+    dirty_snapshot: bool
+    pub pending_first: PromptOptions
+}

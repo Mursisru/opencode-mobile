@@ -1,0 +1,15 @@
+.blood/
+.vendor/
+/pkg/
+/std/
+target/
+build/
+DerivedData/
+OpenCodeBlood.xcodeproj/
+*.xcworkspace/
+*.xcuserstate
+.DS_Store
+android/.gradle/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/**/*.so

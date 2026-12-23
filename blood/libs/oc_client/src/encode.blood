@@ -1,0 +1,203 @@
+/// JSON request-body encoders for OpenCode V2 REST endpoints, built on `std.json.Writer`.
+namespace oc_client
+
+priv fn encode_single_str(key: str, value: str) -> str {
+    let w = std.json.Writer.with_capacity(16u64 + key.len() + value.len())
+    w.begin_object()
+    w.key(key)
+    w.str(value)
+    w.end_object()
+    w.finish()
+}
+
+/// Encodes a prompt with explicit delivery.
+pub fn encode_prompt(text: str, queued: bool, id: str) -> str {
+    encode_prompt_with_files(text, queued, id, [])
+}
+
+pub fn encode_prompt_with_files(text: str, queued: bool, id: str, files: Vec<PromptFile>) -> str {
+    encode_prompt_body(id, text, files, if queued { "queue" } else { "steer" })
+}
+
+/// Omit delivery on idle sessions so the server chooses how to admit the prompt.
+pub fn encode_prompt_body(id: str, text: str, files: Vec<PromptFile>, delivery: str) -> str {
+    let w = std.json.Writer.with_capacity(64u64 + text.len() + id.len() + files.len() * 48u64)
+    w.begin_object()
+    if delivery == "queue" || delivery == "steer" {
+        w.key("text")
+        w.str(text)
+        w.key("delivery")
+        w.str(delivery)
+        w.key("id")
+        w.str(id)
+    } else {
+        // Preserve the original field order for URI-only callers.
+        w.key("id")
+        w.str(id)
+        w.key("text")
+        w.str(text)
+    }
+    if files.len() > 0u64 {
+        w.key("files")
+        w.begin_array()
+        for f in files {
+            w.begin_object()
+            w.key("uri")
+            w.str(f.uri)
+            w.key("name")
+            w.str(f.display_name())
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// Legacy callers supply only URIs and use the server's delivery default.
+pub fn encode_prompt_uris(id: str, text: str, file_uris: Vec<str>) -> str {
+    let files: Vec<PromptFile> = []
+    for uri in file_uris {
+        if uri.len() > 0u64 { files.push(PromptFile { uri: uri.clone() }) }
+    }
+    encode_prompt_body(id, text, files, "")
+}
+
+/// Encodes `{}` or `{"location":{"directory":...}}`.
+pub fn encode_create_session(directory: str) -> str {
+    if directory.len() == 0u64 { return "{}" }
+    let w = std.json.Writer.with_capacity(32u64 + directory.len())
+    w.begin_object()
+    w.key("location")
+    w.begin_object()
+    w.key("directory")
+    w.str(directory)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// Encodes a session creation payload with optional title, directory, agent, and model.
+pub fn encode_create_session_full(options: CreateSessionOptions) -> str {
+    let cap = 96u64 + options.title.len() + options.directory.len() + options.agent.len()
+        + options.provider_id.len() + options.model_id.len() + options.variant.len()
+    let w = std.json.Writer.with_capacity(cap)
+    w.begin_object()
+    if options.title.len() > 0u64 {
+        w.key("title")
+        w.str(options.title)
+    }
+    if options.directory.len() > 0u64 {
+        w.key("location")
+        w.begin_object()
+        w.key("directory")
+        w.str(options.directory)
+        w.end_object()
+    }
+    if options.agent.len() > 0u64 {
+        w.key("agent")
+        w.str(options.agent)
+    }
+    if options.provider_id.len() > 0u64 && options.model_id.len() > 0u64 {
+        w.key("model")
+        w.begin_object()
+        w.key("id")
+        w.str(options.model_id)
+        w.key("providerID")
+        w.str(options.provider_id)
+        if options.variant.len() > 0u64 {
+            w.key("variant")
+            w.str(options.variant)
+        }
+        w.end_object()
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_rename_session(title: str) -> str { encode_single_str("title", title) }
+pub fn encode_select_agent(agent: str) -> str { encode_single_str("agent", agent) }
+pub fn encode_shell(command: str) -> str { encode_single_str("command", command) }
+pub fn encode_inbox_delivery(delivery: str) -> str { encode_single_str("delivery", delivery) }
+pub fn encode_revert_stage(message_id: str) -> str { encode_single_str("messageID", message_id) }
+
+pub fn encode_archive_session(archived: bool) -> str {
+    let w = std.json.Writer.with_capacity(24u64)
+    w.begin_object()
+    w.key("archived")
+    w.bool(archived)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_view_session(idle_ms: u64) -> str {
+    let w = std.json.Writer.with_capacity(32u64)
+    w.begin_object()
+    w.key("idle")
+    w.u64(idle_ms)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_select_model(provider_id: str, model_id: str, variant: str) -> str {
+    let w = std.json.Writer.with_capacity(64u64 + provider_id.len() + model_id.len() + variant.len())
+    w.begin_object()
+    w.key("model")
+    w.begin_object()
+    w.key("id")
+    w.str(model_id)
+    w.key("providerID")
+    w.str(provider_id)
+    if variant.len() > 0u64 {
+        w.key("variant")
+        w.str(variant)
+    }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_permission_reply(decision: str) -> str {
+    encode_single_str("decision", decision)
+}
+
+pub fn encode_permission_reply_with_message(decision: str, message: str) -> str {
+    let w = std.json.Writer.with_capacity(48u64 + decision.len() + message.len())
+    w.begin_object()
+    w.key("decision")
+    w.str(decision)
+    if message.len() > 0u64 {
+        w.key("message")
+        w.str(message)
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_form_reply(field_key: str, value: str) -> str {
+    let w = std.json.Writer.with_capacity(32u64 + field_key.len() + value.len())
+    w.begin_object()
+    w.key("answer")
+    w.begin_object()
+    w.key(field_key)
+    w.str(value)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_revert_stage_with_files(message_id: str, files: bool) -> str {
+    let w = std.json.Writer.with_capacity(40u64 + message_id.len())
+    w.begin_object()
+    w.key("messageID")
+    w.str(message_id)
+    w.key("files")
+    w.bool(files)
+    w.end_object()
+    w.finish()
+}
+
+pub fn encode_fork(before_id: str) -> str {
+    if before_id.len() == 0u64 { return "{}" }
+    encode_single_str("before", before_id)
+}
