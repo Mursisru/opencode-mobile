@@ -6,6 +6,7 @@ import ai.opencode.server.model.OpenCodeProject
 import ai.opencode.server.model.OpenCodeGoal
 import ai.opencode.server.model.OpenCodeJob
 import ai.opencode.server.model.OpenCodeShell
+import kotlinx.serialization.json.JsonElement
 
 /** The event subscriber fell behind: the rest of this connection is incomplete. Reconnect and hydrate from REST. */
 class EventStreamOverflow : Exception("The event stream overflowed.") {
@@ -80,6 +81,9 @@ sealed interface OpenCodeServerEvent {
     /** `mcp.status.changed` or `integration.updated`: an MCP server's status or the server's sign-ins changed. */
     data object CapabilitiesChanged : OpenCodeServerEvent
 
+    /** `rpc.<plugin>.<method>` event emitted by a server plugin (Jarvis call events, wake, etc.). */
+    data class PluginRpc(val type: String, val data: JsonElement?) : OpenCodeServerEvent
+
     /** The single session this event is scoped to, when its ordering depends only on that session's pending deltas. */
     val targetSessionID: String?
         get() = when (this) {
@@ -98,6 +102,7 @@ sealed interface OpenCodeServerEvent {
             is RevertChanged -> sessionID
             is ShellStarted -> shell.sessionID
             is GoalChanged -> sessionID
+            is PluginRpc -> null
             Connected, is SessionCreated, is AttentionChanged, is ShellEnded, is JobUpdated, is ProjectUpdated,
             ModelsChanged, AgentsChanged, CommandsChanged, SkillsChanged, CapabilitiesChanged -> null
         }

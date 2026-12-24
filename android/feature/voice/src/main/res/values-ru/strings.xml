@@ -196,4 +196,11 @@
     <string name="voice_replay_track_voice">Голос</string>
     <string name="voice_replay_track_delegator">Делегатор</string>
     <string name="voice_replay_track_tools">Инструменты</string>
+    <string name="voice_jarvis_call_title">Джарвис</string>
+    <string name="voice_jarvis_call_connecting">Соединяюсь…</string>
+    <string name="voice_jarvis_call_checking">Проверяю сервер…</string>
+    <string name="voice_jarvis_call_live">Джарвис на связи</string>
+    <string name="voice_jarvis_call_greeting">Джарвис на связи. Слушаю.</string>
+    <string name="voice_jarvis_call_end">Завершить</string>
+    <string name="voice_jarvis_call_error">Не удалось начать звонок</string>
 </resources>

@@ -391,6 +391,8 @@ internal fun HomeFeature.reduceServerEvent(state: State, event: OpenCodeServerEv
             ),
         )
 
+        is OpenCodeServerEvent.PluginRpc -> return Reduced(state)
+
         OpenCodeServerEvent.CapabilitiesChanged -> return Reduced(state, reloadServerDetails(state))
 
         OpenCodeServerEvent.CommandsChanged ->

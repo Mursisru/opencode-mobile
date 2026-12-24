@@ -192,4 +192,11 @@
     <string name="voice_replay_track_voice">Voice</string>
     <string name="voice_replay_track_delegator">Delegator</string>
     <string name="voice_replay_track_tools">Tools</string>
+    <string name="voice_jarvis_call_title">Jarvis</string>
+    <string name="voice_jarvis_call_connecting">Connecting…</string>
+    <string name="voice_jarvis_call_checking">Checking the server…</string>
+    <string name="voice_jarvis_call_live">Jarvis is on the line</string>
+    <string name="voice_jarvis_call_greeting">Jarvis is here. Listening.</string>
+    <string name="voice_jarvis_call_end">End call</string>
+    <string name="voice_jarvis_call_error">Couldn’t start the call</string>
 </resources>

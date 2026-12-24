@@ -448,4 +448,15 @@ class OpenCodeEventDecodingTests {
         assertEquals(OpenCodeServerEvent.CapabilitiesChanged, decodeStreamFrame("""{"type":"integration.updated"$location,"data":{}}"""))
         assertEquals(OpenCodeServerEvent.ModelsChanged, decodeStreamFrame("""{"type":"model.updated"}"""))
     }
+
+    @Test
+    fun jarvisPluginRpcEventsDecode() {
+        val call = decodeStreamFrame("""{"type":"rpc.jarvis.call","data":{"type":"phrase","text":"Привет","audioBase64":"AA=="}}""")
+        assertTrue(call is OpenCodeServerEvent.PluginRpc)
+        val plugin = call as OpenCodeServerEvent.PluginRpc
+        assertEquals("rpc.jarvis.call", plugin.type)
+        assertEquals("phrase", (plugin.data as kotlinx.serialization.json.JsonObject)["type"]?.let { (it as JsonPrimitive).content })
+        assertTrue(decodeStreamFrame("""{"type":"rpc.jarvis.question","data":{"id":"q1"}}""") is OpenCodeServerEvent.PluginRpc)
+        assertNull(decodeStreamFrame("""{"type":"rpc.other.event","data":{}}"""))
+    }
 }

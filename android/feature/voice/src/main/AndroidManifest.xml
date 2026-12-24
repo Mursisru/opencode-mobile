@@ -11,5 +11,10 @@
     <application>
         <service android:name="ai.opencode.feature.voice.VoiceCallService"
             android:exported="false" android:foregroundServiceType="microphone" />
+        <activity
+            android:name="ai.opencode.feature.voice.jarvis.JarvisCallActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
 </manifest>

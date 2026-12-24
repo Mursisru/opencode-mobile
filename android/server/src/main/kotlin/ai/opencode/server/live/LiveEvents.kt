@@ -153,6 +153,7 @@ private fun eventSource(server: OpenCodeServer, waiting: AtomicInteger): Flow<Op
                     }
                     // JSON tolerates the whitespace after `data:`.
                     val event = decodeStreamFrame(line.substring(5)) ?: continue
+                    if (event is OpenCodeServerEvent.PluginRpc) AppLog.stream.notice { "plugin event ${event.type}" }
                     if (event is OpenCodeServerEvent.SessionViewChanged &&
                         selfViewReceipts.consumeEcho(server.persistenceID, event.sessionID, event.idle)
                     ) {
@@ -477,6 +478,8 @@ internal fun decodeStreamFrame(text: String): OpenCodeServerEvent? {
     }
     if (tag != null) throw OpenCodeClientError(localized(R.string.server_error_event_stream_server_failure))
     type ?: return null
+    // Server plugin RPC events (Jarvis calls, wake word, questions) arrive as rpc.<plugin>.<method>.
+    if (type.startsWith("rpc.jarvis.")) return OpenCodeServerEvent.PluginRpc(type, envelope["data"])
     if (type !in HANDLED_TYPES) return null
     // A job's `info` isn't a shell's: it decodes on its own.
     if (type == "experimental.job.updated") return decodeJobUpdated(envelope["data"])
