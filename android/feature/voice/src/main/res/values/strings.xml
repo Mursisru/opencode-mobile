@@ -198,5 +198,15 @@
     <string name="voice_jarvis_call_live">Jarvis is on the line</string>
     <string name="voice_jarvis_call_greeting">Jarvis is here. Listening.</string>
     <string name="voice_jarvis_call_end">End call</string>
-    <string name="voice_jarvis_call_error">Couldn’t start the call</string>
+    <string name="voice_jarvis_call_error">Couldn\'t start the call</string>
+    <string name="voice_jarvis_call_listening">Listening…</string>
+    <string name="voice_jarvis_call_recognizing">Recognizing speech…</string>
+    <string name="voice_jarvis_call_thinking">Thinking…</string>
+    <string name="voice_jarvis_call_speaking">Speaking…</string>
+    <string name="voice_jarvis_call_answering">Waiting for your answer…</string>
+    <string name="voice_jarvis_call_interrupt">Interrupt</string>
+    <string name="voice_jarvis_call_hint">Speak — Jarvis is listening. Voice answers, questions and stop words work during the call.</string>
+    <string name="voice_jarvis_call_you_said">You: %1$s</string>
+    <string name="voice_jarvis_call_mic_denied">Microphone permission is needed for the Jarvis call.</string>
+    <string name="voice_jarvis_call_notification_channel">Jarvis call</string>
 </resources>

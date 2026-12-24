@@ -203,4 +203,14 @@
     <string name="voice_jarvis_call_greeting">Джарвис на связи. Слушаю.</string>
     <string name="voice_jarvis_call_end">Завершить</string>
     <string name="voice_jarvis_call_error">Не удалось начать звонок</string>
+    <string name="voice_jarvis_call_listening">Слушаю…</string>
+    <string name="voice_jarvis_call_recognizing">Распознаю речь…</string>
+    <string name="voice_jarvis_call_thinking">Думаю…</string>
+    <string name="voice_jarvis_call_speaking">Говорю…</string>
+    <string name="voice_jarvis_call_answering">Жду ответа…</string>
+    <string name="voice_jarvis_call_interrupt">Перебить</string>
+    <string name="voice_jarvis_call_hint">Говорите — Джарвис слушает. Во время звонка работают голосовые ответы, вопросы и стоп-слова.</string>
+    <string name="voice_jarvis_call_you_said">Вы: %1$s</string>
+    <string name="voice_jarvis_call_mic_denied">Для звонка Джарвису нужно разрешение на микрофон.</string>
+    <string name="voice_jarvis_call_notification_channel">Звонок Джарвису</string>
 </resources>

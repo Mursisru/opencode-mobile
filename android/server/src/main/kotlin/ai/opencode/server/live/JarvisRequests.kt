@@ -1,11 +1,16 @@
 package ai.opencode.server.live
 
 import ai.opencode.server.OpenCodeServer
+import ai.opencode.server.OpenCodeServerEvent
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration.Companion.seconds
 
 // Server plugin RPC (`/api/rpc/jarvis/<method>`) used by the mobile Jarvis voice call.
 // The plugin runs on the paired computer; audio comes back inline (base64) for playback.
+
+/** Public SSE stream for features outside `:server` (the Jarvis call listens for session text/execution). */
+fun jarvisServerEvents(server: OpenCodeServer): Flow<OpenCodeServerEvent> = subscribeEvents(server)
 
 @Serializable
 data class JarvisPingResult(val reply: String = "", val version: String = "", val pid: Long = 0)
@@ -73,7 +78,7 @@ private data class JarvisOkPayload(val output: JarvisOkResult? = null)
 private data class JarvisVoiceStateBody(val input: JarvisVoiceStateInput)
 
 @Serializable
-private data class JarvisVoiceStateInput(val active: Boolean, val sessionID: String = "")
+private data class JarvisVoiceStateInput(val active: Boolean, val sessionID: String = "", val client: String = "mobile")
 
 @Serializable
 private data class JarvisSessionEnsureBody(val input: JarvisSessionEnsureInput)
@@ -86,6 +91,24 @@ private data class JarvisSessionEnsureResult(val sessionID: String = "")
 
 @Serializable
 private data class JarvisSessionEnsurePayload(val output: JarvisSessionEnsureResult? = null)
+
+@Serializable
+data class JarvisQuestionReplyResult(val ok: Boolean = false, val resolved: Boolean = false)
+
+@Serializable
+private data class JarvisQuestionReplyBody(val input: JarvisQuestionReplyInput)
+
+@Serializable
+private data class JarvisQuestionReplyInput(
+    val id: String,
+    val answer: String = "",
+    val selected: List<String> = emptyList(),
+    val cancelled: Boolean = false,
+    val reason: String = "",
+)
+
+@Serializable
+private data class JarvisQuestionReplyPayload(val output: JarvisQuestionReplyResult? = null)
 
 suspend fun jarvisSessionEnsure(server: OpenCodeServer, directory: String?, title: String = "Jarvis"): String {
     val payload = request<JarvisSessionEnsurePayload>(
@@ -189,6 +212,27 @@ suspend fun jarvisVoiceState(
         query = locationQuery(directory),
         method = "POST",
         body = encodedBody(JarvisVoiceStateBody(JarvisVoiceStateInput(active, sessionID))),
+        timeout = 15.seconds,
+        server = server,
+    )
+    return payload.output?.ok == true
+}
+
+/** Answers a `rpc.jarvis.question` voice question (or cancels it on hang-up/timeout). */
+suspend fun jarvisQuestionReply(
+    server: OpenCodeServer,
+    directory: String?,
+    id: String,
+    answer: String = "",
+    selected: List<String> = emptyList(),
+    cancelled: Boolean = false,
+    reason: String = "",
+): Boolean {
+    val payload = request<JarvisQuestionReplyPayload>(
+        "/api/rpc/jarvis/questionReply",
+        query = locationQuery(directory),
+        method = "POST",
+        body = encodedBody(JarvisQuestionReplyBody(JarvisQuestionReplyInput(id, answer, selected, cancelled, reason))),
         timeout = 15.seconds,
         server = server,
     )

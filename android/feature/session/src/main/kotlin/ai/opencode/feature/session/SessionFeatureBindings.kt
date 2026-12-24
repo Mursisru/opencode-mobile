@@ -135,7 +135,7 @@ internal fun SessionFeature.reduceCallAndBindings(state: State, action: Action):
         if (state.voice != null) Reduced(state, Effect.send(Action.voicePresented(VoiceFeature.Action.EndTapped)))
         else if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
             val yielded = yieldDictation(state)
-            Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall()))
+            Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall(state)))
         } else callAfterDictation(state, atEar = false) ?: startCall(state)
 
     is Action.CallAudioYielded -> {
@@ -332,16 +332,24 @@ private fun SessionFeature.callAfterDictation(state: State, atEar: Boolean): Red
     return Reduced(yielded.state, Effect.concatenate(yielded.effect, Effect.send(Action.CallAudioYielded(atEar))))
 }
 
-private fun openJarvisCall(): Effect<Action> = Effect.run {
+private fun openJarvisCall(state: SessionFeature.State): Effect<Action> = Effect.run {
     val context = dependency(AppContext)
-    context.startActivity(Intent(context, JarvisCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val intent = Intent(context, JarvisCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val session = state.session
+    if (session != null) {
+        intent.putExtra(JarvisCallActivity.EXTRA_SESSION_ID, session.id)
+        intent.putExtra(JarvisCallActivity.EXTRA_DIRECTORY, session.directory)
+    } else {
+        state.draftProject?.let { intent.putExtra(JarvisCallActivity.EXTRA_DIRECTORY, it.directory) }
+    }
+    context.startActivity(intent)
 }
 
 /** Starts a call on this screen's session or draft, or asks the root to. */
 private fun SessionFeature.startCall(state: State): Reduced<State, Action> {
     if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
         val yielded = yieldDictation(state)
-        return Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall()))
+        return Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall(state)))
     }
     if (state.callsFromRoot) {
         // The call takes the mic, as below; the root owns the call.

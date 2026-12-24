@@ -8,26 +8,33 @@ import ai.opencode.feature.voice.R
 import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServer
 import ai.opencode.server.ServerSharedKeys
-import ai.opencode.server.live.jarvisPing
 import ai.opencode.server.live.jarvisSessionEnsure
-import ai.opencode.server.live.jarvisSpeak
-import ai.opencode.server.live.jarvisVoiceState
-import android.media.AudioAttributes
-import android.media.MediaPlayer
+import android.Manifest
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import android.os.Bundle
-import android.util.Base64
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,178 +45,288 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
-import java.io.File
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 
 /**
- * Jarvis call backed by the paired OpenCode server's `jarvis` plugin (local Whisper/Silero/Piper
- * and the session's agent on the computer). First slice: resolve the server and session, probe the
- * plugin and voice the greeting.
+ * Jarvis call screen backed by the paired computer's `jarvis` server plugin: voice input,
+ * streamed answer captions with Russian/English phrase TTS, barge-in and voice questions.
  */
 class JarvisCallActivity : ComponentActivity() {
-    private var status by mutableStateOf("")
-    private var detail by mutableStateOf("")
+    private var ui by mutableStateOf(JarvisCallCoordinator.UiState())
+    private var startError by mutableStateOf<String?>(null)
+    private var starting by mutableStateOf(true)
+    private var coordinator: JarvisCallCoordinator? = null
     private var server: OpenCodeServer? = null
     private var directory: String? = null
     private var sessionID: String? = null
-    private var ended = false
+    private var closed = false
+    private var startJob: Job? = null
+    private val debugPcmFiles = ArrayDeque<String>()
+
+    private val debuggable: Boolean
+        get() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            startJarvisCall()
+        } else {
+            starting = false
+            startError = getString(R.string.voice_jarvis_call_mic_denied)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        status = getString(R.string.voice_jarvis_call_connecting)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             OpenCodeAppTheme {
-                JarvisCallScreen(status = status, detail = detail, onEnd = ::finishCall)
+                JarvisCallScreen(
+                    ui = ui,
+                    starting = starting,
+                    startError = startError,
+                    onInterrupt = { coordinator?.interrupt() },
+                    onEnd = ::finishCall,
+                )
             }
         }
-        startJarvisCall()
+        if (debuggable) {
+            runCatching {
+                val list = File(filesDir, "jarvis-test-pcm.txt")
+                if (list.isFile) list.readLines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { debugPcmFiles.addLast(it) }
+            }
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startJarvisCall()
+        } else {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     private fun startJarvisCall() {
-        lifecycleScope.launch {
+        if (coordinator != null || startJob?.isActive == true) return
+        startJob = lifecycleScope.launch {
             try {
                 val active = shared(ServerSharedKeys.savedServer).value
                     ?: shared(ServerSharedKeys.savedServers).value.firstOrNull()
                 if (active == null) {
-                    status = getString(R.string.voice_jarvis_call_error)
-                    detail = "No paired server"
+                    failing("No paired server")
                     return@launch
                 }
                 server = active
-                val snapshot = runCatching { dependency(OpenCodeClient).homeSnapshot(active) }.getOrNull()
-                val session = snapshot?.sessions?.firstOrNull { it.parentID == null }
-                var sid = session?.id
-                val dir = session?.directory ?: snapshot?.defaultDirectory
-                if (sid.isNullOrEmpty()) sid = jarvisSessionEnsure(active, dir)
-                if (sid.isNullOrEmpty()) {
-                    status = getString(R.string.voice_jarvis_call_error)
-                    detail = "No session"
+                val extraSession = intent.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+                val extraDirectory = intent.getStringExtra(EXTRA_DIRECTORY)?.takeIf { it.isNotBlank() }
+                var dir = extraDirectory
+                val sid: String
+                if (extraSession != null) {
+                    sid = extraSession
+                    if (dir == null) {
+                        val snapshot = runCatching { dependency(OpenCodeClient).homeSnapshot(active) }.getOrNull()
+                        dir = snapshot?.sessions?.firstOrNull { it.id == sid }?.directory ?: snapshot?.defaultDirectory
+                    }
+                } else {
+                    val snapshot = runCatching { dependency(OpenCodeClient).homeSnapshot(active) }.getOrNull()
+                    val session = snapshot?.sessions?.firstOrNull { it.parentID == null }
+                    dir = dir ?: session?.directory ?: snapshot?.defaultDirectory
+                    sid = session?.id?.takeIf { it.isNotEmpty() } ?: jarvisSessionEnsure(active, dir)
+                }
+                if (closed) return@launch
+                if (sid.isEmpty()) {
+                    failing("No session")
                     return@launch
                 }
-                sessionID = sid
                 directory = dir
-                status = getString(R.string.voice_jarvis_call_checking)
-                val ping = jarvisPing(active, dir)
-                AppLog.voice.notice { "Jarvis call ping ok version=${ping.version}" }
-                jarvisVoiceState(active, dir, true, sid)
-                status = getString(R.string.voice_jarvis_call_live)
-                // Jarvis always speaks Russian, independent of the phone's UI locale.
-                val phrase = "Джарвис на связи. Слушаю."
-                val said = jarvisSpeak(active, dir, phrase)
-                AppLog.voice.notice { "Jarvis call greeting ok chars=${phrase.length} audio=${said.audioBase64.length} ms=${said.ms}" }
-                if (said.audioBase64.isNotEmpty()) {
-                    detail = phrase
-                    playWav(Base64.decode(said.audioBase64, Base64.DEFAULT))
+                sessionID = sid
+                JarvisCallService.start(this@JarvisCallActivity)
+                val call = JarvisCallCoordinator(
+                    server = active,
+                    directory = dir,
+                    sessionID = sid,
+                    cacheDir = cacheDir,
+                    scope = lifecycleScope,
+                    onRemoteClosed = { reason ->
+                        AppLog.voice.notice { "Jarvis call closing from server reason=$reason" }
+                        runOnUiThread { closeFromServer() }
+                    },
+                )
+                coordinator = call
+                starting = false
+                lifecycleScope.launch {
+                    var lastPhase: JarvisCallCoordinator.Phase? = null
+                    call.ui.collect { snapshot ->
+                        ui = snapshot
+                        if (snapshot.phase != lastPhase) {
+                            lastPhase = snapshot.phase
+                            val feed = debuggable &&
+                                (snapshot.phase == JarvisCallCoordinator.Phase.listening ||
+                                    snapshot.phase == JarvisCallCoordinator.Phase.answering) &&
+                                debugPcmFiles.isNotEmpty()
+                            if (feed) {
+                                val name = debugPcmFiles.removeFirst()
+                                lifecycleScope.launch {
+                                    delay(450)
+                                    val pcm = runCatching {
+                                        withContext(Dispatchers.IO) { File(filesDir, name).readBytes() }
+                                    }.getOrNull()
+                                    if (pcm != null && pcm.isNotEmpty() && !closed) {
+                                        AppLog.voice.notice { "Jarvis test pcm feed bytes=${pcm.size}" }
+                                        call.feedTestUtterance(pcm)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                call.start()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                AppLog.voice.error { "Jarvis call failed: ${error.javaClass.simpleName}" }
-                status = getString(R.string.voice_jarvis_call_error)
-                detail = error.message?.take(140).orEmpty()
+                AppLog.voice.error { "Jarvis call setup failed: ${error.javaClass.simpleName}" }
+                failing(error.message?.take(140) ?: error.javaClass.simpleName)
             }
         }
     }
 
-    private suspend fun playWav(bytes: ByteArray) {
-        val file = File(cacheDir, "jarvis-call-greeting.wav")
-        val player = MediaPlayer()
-        try {
-            withContext(Dispatchers.IO) {
-                file.writeBytes(bytes)
-                player.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                player.setDataSource(file.absolutePath)
-                player.prepare()
-            }
-        } catch (_: Exception) {
-            runCatching { player.release() }
-            runCatching { file.delete() }
-            return
-        }
-        suspendCancellableCoroutine<Unit> { cont ->
-            player.setOnCompletionListener {
-                runCatching { player.release() }
-                runCatching { file.delete() }
-                if (cont.isActive) cont.resume(Unit)
-            }
-            player.setOnErrorListener { _, _, _ ->
-                runCatching { player.release() }
-                runCatching { file.delete() }
-                if (cont.isActive) cont.resume(Unit)
-                true
-            }
-            cont.invokeOnCancellation {
-                runCatching { player.release() }
-                runCatching { file.delete() }
-            }
-            player.start()
-        }
+    private fun failing(message: String) {
+        starting = false
+        startError = getString(R.string.voice_jarvis_call_error)
+        ui = ui.copy(error = message)
     }
 
     private fun finishCall() {
-        if (ended) return
-        ended = true
-        val active = server
-        val sid = sessionID
-        if (active != null && !sid.isNullOrEmpty()) {
-            lifecycleScope.launch {
-                runCatching { jarvisVoiceState(active, directory, false, sid) }
-                finish()
-            }
-        } else {
-            finish()
-        }
+        if (closed) return
+        closed = true
+        startJob?.cancel()
+        coordinator?.end("user")
+        JarvisCallService.stop(this)
+        finish()
+    }
+
+    private fun closeFromServer() {
+        if (closed) return
+        closed = true
+        startJob?.cancel()
+        JarvisCallService.stop(this)
+        finish()
     }
 
     override fun onDestroy() {
-        if (!ended) {
-            ended = true
-            val active = server
-            val sid = sessionID
-            if (active != null && !sid.isNullOrEmpty()) {
-                cleanupScope.launch { runCatching { jarvisVoiceState(active, directory, false, sid) } }
-            }
+        if (!closed) {
+            closed = true
+            startJob?.cancel()
+            coordinator?.end("destroy")
+            JarvisCallService.stop(this)
         }
         super.onDestroy()
     }
 
-    private companion object {
-        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    companion object {
+        const val EXTRA_SESSION_ID = "ai.opencode.feature.voice.jarvis.SESSION_ID"
+        const val EXTRA_DIRECTORY = "ai.opencode.feature.voice.jarvis.DIRECTORY"
     }
 }
 
 @Composable
-private fun JarvisCallScreen(status: String, detail: String, onEnd: () -> Unit) {
+private fun JarvisCallScreen(
+    ui: JarvisCallCoordinator.UiState,
+    starting: Boolean,
+    startError: String?,
+    onInterrupt: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    val status = when {
+        startError != null -> stringResource(R.string.voice_jarvis_call_error)
+        starting || ui.phase == JarvisCallCoordinator.Phase.connecting -> stringResource(R.string.voice_jarvis_call_checking)
+        else -> when (ui.phase) {
+            JarvisCallCoordinator.Phase.connecting -> stringResource(R.string.voice_jarvis_call_checking)
+            JarvisCallCoordinator.Phase.greeting -> stringResource(R.string.voice_jarvis_call_live)
+            JarvisCallCoordinator.Phase.listening -> stringResource(R.string.voice_jarvis_call_listening)
+            JarvisCallCoordinator.Phase.transcribing -> stringResource(R.string.voice_jarvis_call_recognizing)
+            JarvisCallCoordinator.Phase.thinking -> stringResource(R.string.voice_jarvis_call_thinking)
+            JarvisCallCoordinator.Phase.speaking -> stringResource(R.string.voice_jarvis_call_speaking)
+            JarvisCallCoordinator.Phase.answering -> stringResource(R.string.voice_jarvis_call_answering)
+            JarvisCallCoordinator.Phase.error -> stringResource(R.string.voice_jarvis_call_error)
+            JarvisCallCoordinator.Phase.ended -> stringResource(R.string.voice_jarvis_call_live)
+        }
+    }
+    val canInterrupt = startError == null && !starting &&
+        (ui.phase == JarvisCallCoordinator.Phase.thinking ||
+            ui.phase == JarvisCallCoordinator.Phase.speaking ||
+            ui.phase == JarvisCallCoordinator.Phase.transcribing)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),
-            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            Spacer(Modifier.height(12.dp))
             Text(stringResource(R.string.voice_jarvis_call_title), style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(16.dp))
-            Text(status, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-            if (detail.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text(detail, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            Text(status, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
+            Spacer(Modifier.weight(1f))
+            if (startError != null) {
+                Text(startError, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                if (ui.error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(ui.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                }
+            } else {
+                if (ui.caption.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (ui.previousCaption.isNotEmpty()) {
+                                Text(
+                                    ui.previousCaption,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Text(ui.caption, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                        }
+                    }
+                } else {
+                    Text(
+                        stringResource(R.string.voice_jarvis_call_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (ui.userText.isNotEmpty()) {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        stringResource(R.string.voice_jarvis_call_you_said, ui.userText),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (ui.error != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(ui.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                }
             }
-            Spacer(Modifier.height(32.dp))
-            Button(onClick = onEnd) { Text(stringResource(R.string.voice_jarvis_call_end)) }
+            Spacer(Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canInterrupt) {
+                    OutlinedButton(onClick = onInterrupt) { Text(stringResource(R.string.voice_jarvis_call_interrupt)) }
+                }
+                Button(onClick = onEnd) { Text(stringResource(R.string.voice_jarvis_call_end)) }
+            }
         }
     }
 }
