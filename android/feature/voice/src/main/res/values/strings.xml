@@ -194,4 +194,7 @@
     <string name="voice_replay_track_tools">Tools</string>
     <string name="voice_jarvis_call_error">Couldn\'t start the call</string>
     <string name="voice_jarvis_call_mic_denied">Microphone permission is needed for the Jarvis call.</string>
+    <string name="voice_jarvis_wake_channel">Jarvis wake word</string>
+    <string name="voice_jarvis_wake_title">Jarvis is waiting for «Jarvis»</string>
+    <string name="voice_jarvis_wake_text">Say “Jarvis” to start a voice call</string>
 </resources>

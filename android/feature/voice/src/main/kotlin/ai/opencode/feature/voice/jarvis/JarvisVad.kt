@@ -124,7 +124,7 @@ class JarvisVad(
 
     private fun feedSpeaking(level: Double, events: MutableList<Event>) {
         if (bargeLatched) return
-        val threshold = maxOf(1800.0, noiseFloor * 4.5 + 500.0).coerceAtMost(8000.0)
+        val threshold = maxOf(1400.0, noiseFloor * 4.0 + 400.0).coerceAtMost(8000.0)
         if (level > threshold) loudMs += chunkMs else loudMs = maxOf(0, loudMs - chunkMs)
         if (loudMs >= bargeInMs) {
             loudMs = 0

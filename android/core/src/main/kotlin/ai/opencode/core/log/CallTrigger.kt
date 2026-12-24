@@ -69,6 +69,8 @@ enum class SystemActionOrigin {
     control,
     /** A launcher quick action (long-press on the app icon). */
     quickAction,
+    /** The phone heard the Jarvis wake word. */
+    wakeWord,
     /** Links, search, entities. */
     other,
     ;
@@ -79,6 +81,7 @@ enum class SystemActionOrigin {
             backgroundShortcut -> "Start Voice Call in Background shortcut"
             control -> "Quick Settings tile or widget control"
             quickAction -> "launcher quick action"
+            wakeWord -> "voice wake word"
             other -> "system action"
         }
 }

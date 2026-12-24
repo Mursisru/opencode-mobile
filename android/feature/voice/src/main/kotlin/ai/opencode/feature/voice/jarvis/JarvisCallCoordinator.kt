@@ -436,7 +436,7 @@ class JarvisCallCoordinator(
             if (executionEnded) {
                 finishTurn()
             } else {
-                captureMode = JarvisVad.Mode.busy
+                captureMode = JarvisVad.Mode.listening
                 _ui.update { state -> if (state.phase == Phase.speaking) state.copy(phase = Phase.thinking) else state }
             }
             return
@@ -688,6 +688,16 @@ class JarvisCallCoordinator(
                 return@launch
             }
             emitEvent(JarvisCallEvent.UserTranscript(text))
+            if (JarvisSpeech.isHangupPhrase(text)) {
+                AppLog.voice.notice { "Jarvis hangup phrase" }
+                hangupByVoice()
+                return@launch
+            }
+            if (JarvisSpeech.isStopPhrase(text)) {
+                AppLog.voice.notice { "Jarvis stop phrase" }
+                handleLocalStop()
+                return@launch
+            }
             val question = pendingQuestion
             if (awaitingAnswer && question != null) {
                 val option = JarvisSpeech.matchOption(text, question.labels)
@@ -714,15 +724,18 @@ class JarvisCallCoordinator(
                 }
                 replyPending = true
                 executionEnded = false
+                captureMode = JarvisVad.Mode.listening
                 return@launch
             }
-            if (JarvisSpeech.isStopPhrase(text)) {
-                AppLog.voice.notice { "Jarvis stop phrase" }
+            if (replyPending) {
+                // The user spoke while the assistant was still working: interrupt the old turn
+                // and send this as the new request (steer).
+                AppLog.voice.notice { "Jarvis steer while working" }
                 replyPending = false
-                executionEnded = false
+                stopSpeakingLocally()
+                pendingQuestion = null
+                awaitingAnswer = false
                 scope.launch { runCatching { jarvisInterrupt(server, directory, sessionID) } }
-                resumeListening()
-                return@launch
             }
             _ui.update {
                 it.copy(userText = text, phase = Phase.thinking, caption = "", previousCaption = "", question = null, error = null)
@@ -735,6 +748,9 @@ class JarvisCallCoordinator(
                 if (!ok) {
                     AppLog.voice.error { "Jarvis ask returned false" }
                     resumeAfterFailure()
+                } else {
+                    // Keep listening while the assistant works so "стоп" and steering work.
+                    captureMode = JarvisVad.Mode.listening
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -746,8 +762,46 @@ class JarvisCallCoordinator(
         }
     }
 
+    private fun stopSpeakingLocally() {
+        phraseQueue.clear()
+        speakJob?.cancel(); speakJob = null
+        stopPlayer()
+        parts.clear()
+        executionEnded = false
+        levels.clearAssistant()
+    }
+
+    private fun handleLocalStop() {
+        val question = pendingQuestion
+        pendingQuestion = null
+        awaitingAnswer = false
+        replyPending = false
+        stopSpeakingLocally()
+        _ui.update { it.copy(phase = Phase.thinking, question = null, error = null) }
+        captureMode = JarvisVad.Mode.busy
+        scope.launch { runCatching { jarvisInterrupt(server, directory, sessionID) } }
+        if (question != null) {
+            scope.launch { runCatching { jarvisQuestionReply(server, directory, question.id, cancelled = true, reason = "stopped") } }
+        }
+        enqueuePhrase(JarvisPhrase(display = STOP_REPLY, raw = STOP_REPLY))
+    }
+
+    private fun hangupByVoice() {
+        stopSpeakingLocally()
+        val question = pendingQuestion
+        pendingQuestion = null
+        awaitingAnswer = false
+        replyPending = false
+        end("voice-command")
+        if (question != null) {
+            scope.launch { runCatching { jarvisQuestionReply(server, directory, question.id, cancelled = true, reason = "hangup") } }
+        }
+        emitEvent(JarvisCallEvent.Closed("voice-command"))
+    }
+
     companion object {
         const val GREETING = "Джарвис на связи. Слушаю."
+        const val STOP_REPLY = "Остановил."
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

@@ -11,5 +11,7 @@
     <application>
         <service android:name="ai.opencode.feature.voice.VoiceCallService"
             android:exported="false" android:foregroundServiceType="microphone" />
+        <service android:name="ai.opencode.feature.voice.jarvis.JarvisWakeService"
+            android:exported="false" android:foregroundServiceType="microphone" />
     </application>
 </manifest>

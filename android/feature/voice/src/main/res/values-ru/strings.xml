@@ -198,4 +198,7 @@
     <string name="voice_replay_track_tools">Инструменты</string>
     <string name="voice_jarvis_call_error">Не удалось начать звонок</string>
     <string name="voice_jarvis_call_mic_denied">Для звонка Джарвису нужно разрешение на микрофон.</string>
+    <string name="voice_jarvis_wake_channel">Слово активации Джарвиса</string>
+    <string name="voice_jarvis_wake_title">Джарвис ждёт слово «Джарвис»</string>
+    <string name="voice_jarvis_wake_text">Скажите «Джарвис», чтобы начать звонок</string>
 </resources>

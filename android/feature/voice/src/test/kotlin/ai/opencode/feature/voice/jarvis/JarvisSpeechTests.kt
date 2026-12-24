@@ -67,8 +67,25 @@ class JarvisSpeechTests {
         assertTrue(JarvisSpeech.isStopPhrase("Стоп"))
         assertTrue(JarvisSpeech.isStopPhrase("Джарвис, стоп!"))
         assertTrue(JarvisSpeech.isStopPhrase("хватит"))
+        assertTrue(JarvisSpeech.isStopPhrase("Джарвис, остановись пожалуйста"))
+        assertTrue(JarvisSpeech.isStopPhrase("замолчи"))
+        assertTrue(JarvisSpeech.isStopPhrase("отмена"))
+        assertTrue(JarvisSpeech.isStopPhrase("ну всё, хватит"))
         assertFalse(JarvisSpeech.isStopPhrase("Остановись на этом подробнее и объясни"))
         assertFalse(JarvisSpeech.isStopPhrase("Как остановить сервер?"))
+        assertFalse(JarvisSpeech.isStopPhrase("Стоп-кран в поезде"))
+    }
+
+    @Test
+    fun hangupPhrasesEndTheCall() {
+        assertTrue(JarvisSpeech.isHangupPhrase("Выключи Джарвиса"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Выключил Джарвиса."))
+        assertTrue(JarvisSpeech.isHangupPhrase("Выключить жарвиса."))
+        assertTrue(JarvisSpeech.isHangupPhrase("Джарвис, выключись"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Заверши звонок"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Положи трубку, пожалуйста"))
+        assertFalse(JarvisSpeech.isHangupPhrase("Выключи свет в комнате"))
+        assertFalse(JarvisSpeech.isHangupPhrase("Как завершить звонок в приложении?"))
     }
 
     @Test

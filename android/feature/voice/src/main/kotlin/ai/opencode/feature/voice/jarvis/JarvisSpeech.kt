@@ -372,20 +372,56 @@ object JarvisSpeech {
     // --- Voice commands and question answers ---
 
     private val nonLetters = Regex("[^\\p{L}\\s]")
-    private val stopPhrases = setOf(
-        "стоп", "стоп джарвис", "джарвис стоп", "хватит", "хватит джарвис", "джарвис хватит",
-        "остановись", "остановись джарвис", "джарвис остановись", "замолчи", "замолчи джарвис",
-        "джарвис замолчи", "тихо", "тихо джарвис", "прекрати", "отмена", "отмени", "отменить",
-        "перестань", "перестань джарвис",
+    private val stopCore = setOf(
+        "стоп", "хватит", "остановись", "останови", "остановить", "замолчи", "замолкни", "помолчи",
+        "молчи", "тихо", "тише", "прекрати", "перестань", "отмена", "отмени", "отменить",
+        "прерви", "прервись", "отбой",
     )
+    private val stopIgnored = setOf("джарвис", "джарвиса", "джарвису", "пожалуйста")
+    private val stopFillers = setOf("ну", "а", "же", "уже", "прямо", "сейчас", "это", "все", "давай")
+    private val hangupPhrases = setOf(
+        "выключись", "отключись",
+        "выключи джарвиса", "отключи джарвиса", "выключи голосового помощника", "отключи голосового помощника",
+        "заверши звонок", "закончи звонок", "положи трубку", "заверши сеанс", "закончи сеанс",
+        "конец связи", "пока джарвис", "до свидания джарвис",
+    )
+
+    private fun normalizedWords(text: String): List<String> {
+        val lowered = text.lowercase().replace('ё', 'е')
+        val normalized = whitespace.replace(nonLetters.replace(lowered, " "), " ").trim()
+        return if (normalized.isEmpty()) emptyList() else normalized.split(' ')
+    }
 
     /** Whether the utterance is a short stop/interrupt command rather than a new request. */
     fun isStopPhrase(text: String): Boolean {
-        val normalized = whitespace.replace(nonLetters.replace(text.lowercase(), " "), " ").trim()
-        if (normalized.isEmpty()) return false
-        if (normalized in stopPhrases) return true
-        val words = normalized.split(' ')
-        return words.size <= 2 && words.any { it == "стоп" || it == "хватит" || it == "замолчи" || it == "остановись" }
+        val words = normalizedWords(text).filter { it !in stopIgnored }
+        if (words.isEmpty() || words.size > 3) return false
+        val core = words.filter { it !in stopFillers }
+        if (core.isEmpty() || core.size > 2) return false
+        return core.all { it in stopCore } && core.any { it in stopCore }
+    }
+
+    /** Whether the utterance asks to end the call ("выключи Джарвиса", "заверши звонок", ...). */
+    fun isHangupPhrase(text: String): Boolean {
+        val words = normalizedWords(text)
+        if (words.isEmpty()) return false
+        if (words.joinToString(" ") in hangupPhrases) return true
+        if (words.size > 6) return false
+        // Questions ("как завершить звонок?") are not commands.
+        if (words.first() in setOf("как", "что", "где", "почему", "зачем", "когда", "можно", "скажи")) return false
+        val set = words.toSet()
+        val hasJarvis = set.any { word ->
+            word == "jarvis" || listOf("джарвис", "жарвис", "дарвис", "джарвиз", "жарвиз").any { word.startsWith(it) }
+        }
+        val hasOff = set.any {
+            it.startsWith("выключ") || it.startsWith("отключ") || it.startsWith("заверш") ||
+                it.startsWith("законч") || it.startsWith("полож")
+        }
+        val hasObject = set.any {
+            it.startsWith("звон") || it.startsWith("сеанс") || it.startsWith("связ") ||
+                it.startsWith("трубк") || it.startsWith("помощник") || it.startsWith("голос")
+        }
+        return (hasOff && hasJarvis) || (hasOff && hasObject)
     }
 
     private val YES_WORDS = setOf("да", "ага", "конечно", "верно", "точно", "подтверждаю", "подходит", "ок", "окей", "yes", "yeah", "sure", "ok", "okay")

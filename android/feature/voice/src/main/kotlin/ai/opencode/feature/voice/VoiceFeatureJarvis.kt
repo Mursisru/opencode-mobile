@@ -11,6 +11,7 @@ import ai.opencode.core.store.cancellable
 import ai.opencode.feature.voice.jarvis.JarvisCallController
 import ai.opencode.feature.voice.jarvis.JarvisCallCoordinator
 import ai.opencode.feature.voice.jarvis.JarvisCallEvent
+import ai.opencode.feature.voice.jarvis.JarvisWakeControl
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import java.io.File
@@ -77,6 +78,7 @@ internal fun VoiceFeature.startJarvisCall(state: VoiceFeature.State): Reduced<Vo
         }
         val debugFiles = debugJarvisPcmFiles(app)
         var coordinator: JarvisCallCoordinator? = null
+        JarvisWakeControl.setCallActive(true)
         try {
             coroutineScope {
                 val call = JarvisCallCoordinator(server, directory, sessionID, app.cacheDir, this, levels)
@@ -159,6 +161,7 @@ internal fun VoiceFeature.startJarvisCall(state: VoiceFeature.State): Reduced<Vo
         } catch (cancel: CancellationException) {
             throw cancel
         } finally {
+            JarvisWakeControl.setCallActive(false)
             withContext(NonCancellable) {
                 coordinator?.let {
                     controller.detach(it)

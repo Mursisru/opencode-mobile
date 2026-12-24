@@ -3,6 +3,8 @@ package ai.opencode.app
 import ai.opencode.feature.system.LeftToRight
 import ai.opencode.feature.system.NotificationDestination
 import ai.opencode.feature.system.SystemAction
+import ai.opencode.feature.system.SystemActionInbox
+import ai.opencode.core.log.SystemActionOrigin
 import ai.opencode.feature.system.share.ShareConversation
 import ai.opencode.server.LocalNetworkPermission
 import ai.opencode.server.OpenCodePairingLink
@@ -16,13 +18,18 @@ import ai.opencode.feature.composer.DictationPermissionClient
 import ai.opencode.feature.system.notifications.NotificationPermission
 import ai.opencode.feature.system.notifications.NotificationPermissionClient
 import ai.opencode.feature.voice.VoiceMicrophonePermission
+import ai.opencode.feature.voice.VoiceSharedKeys
+import ai.opencode.feature.voice.jarvis.JarvisWakeService
 import android.Manifest
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.collect
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
@@ -63,7 +70,10 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
     private val microphoneLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         microphoneRequest?.complete(granted)
         microphoneRequest = null
+        syncJarvisWake()
     }
+    private var jarvisEntryChecked = false
+    private var wakeMicRequested = false
     private var localNetworkRequest: CompletableDeferred<Boolean>? = null
     private val localNetworkLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         localNetworkRequest?.complete(granted)
@@ -128,6 +138,7 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
                         SceneWindows.resumed(root)
                         store.send(AppFeature.Action.PendingSharesRequested)
                         registerPermissionRequesters()
+                        handleJarvisEntryOnResume()
                     }
                     Lifecycle.Event.ON_PAUSE -> {
                         removeRequesters.forEach { it() }
@@ -159,6 +170,67 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
         followAppearanceNightMode()
         // A recreated activity already handled its launch intent.
         if (savedInstanceState == null) handle(intent)
+        // Jarvis call model changes turn the wake-word listener on or off right away.
+        lifecycleScope.launch {
+            shared(VoiceSharedKeys.jarvisVoiceSelected).flow.collect {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    maybeRequestWakeMic()
+                    syncJarvisWake()
+                }
+            }
+        }
+    }
+
+    /**
+     * First entry into the app: ask once for "Display over other apps" (opened as the system's
+     * switch screen; Android has no runtime dialog for it). After that, keep the Jarvis wake-word
+     * listener in step with the selected voice model and the microphone permission.
+     */
+    private fun handleJarvisEntryOnResume() {
+        if (!jarvisEntryChecked) {
+            jarvisEntryChecked = true
+            if (requestOverlayPermissionOnce()) return
+        }
+        maybeRequestWakeMic()
+        syncJarvisWake()
+    }
+
+    private fun requestOverlayPermissionOnce(): Boolean {
+        val prefs = getSharedPreferences("jarvis_mobile", MODE_PRIVATE)
+        if (prefs.getBoolean("overlay_permission_requested", false)) return false
+        prefs.edit().putBoolean("overlay_permission_requested", true).apply()
+        if (Settings.canDrawOverlays(this)) return false
+        return runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }.isSuccess
+    }
+
+    private fun maybeRequestWakeMic() {
+        if (!shared(VoiceSharedKeys.jarvisVoiceSelected).value) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return
+        if (wakeMicRequested) return
+        wakeMicRequested = true
+        runCatching { microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+
+    private fun syncJarvisWake() {
+        val enabled = shared(VoiceSharedKeys.jarvisVoiceSelected).value
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (enabled && granted) JarvisWakeService.start(this) else JarvisWakeService.stop(this)
+    }
+
+    private fun handleJarvisWakeIntent(intent: Intent?): Boolean {
+        if (intent?.action != JarvisWakeService.ACTION_JARVIS_WAKE) return false
+        intent.action = null
+        LaunchBloomController.completeColdLaunch()
+        SystemActionInbox.shared.post(
+            SystemAction(
+                destination = SystemAction.Destination.LastViewed,
+                startsCall = true,
+                origin = SystemActionOrigin.wakeWord,
+            ),
+        )
+        return true
     }
 
     /**
@@ -280,6 +352,7 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
     }
 
     private fun handle(intent: Intent?) {
+        if (handleJarvisWakeIntent(intent)) return
         val action = route(intent) ?: return
         LaunchBloomController.completeColdLaunch()
         if (action is AppFeature.Action.NotificationOpened) {
