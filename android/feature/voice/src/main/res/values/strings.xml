@@ -197,4 +197,8 @@
     <string name="voice_jarvis_wake_channel">Jarvis wake word</string>
     <string name="voice_jarvis_wake_title">Jarvis is waiting for «Jarvis»</string>
     <string name="voice_jarvis_wake_text">Say “Jarvis” to start a voice call</string>
+    <string name="voice_jarvis_wake_mic_off">Turn off microphone</string>
+    <string name="voice_jarvis_wake_mic_on">Turn on microphone</string>
+    <string name="voice_jarvis_wake_mic_off_title">Jarvis microphone is off</string>
+    <string name="voice_jarvis_wake_mic_off_text">Tap to listen for “Jarvis” again</string>
 </resources>

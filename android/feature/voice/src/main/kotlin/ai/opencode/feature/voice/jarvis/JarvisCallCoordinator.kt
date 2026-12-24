@@ -93,9 +93,11 @@ class JarvisCallCoordinator(
     }
 
     fun setMuted(value: Boolean) {
+        if (muted == value) return
         muted = value
         levels.isMuted = value
         if (value) levels.setLevels(0f, levels.snapshot().assistant)
+        AppLog.voice.notice { if (value) "Jarvis microphone muted (capture off)" else "Jarvis microphone unmuted" }
     }
     private var started = false
     private var eventsJob: Job? = null
@@ -562,94 +564,93 @@ class JarvisCallCoordinator(
         if (captureJob?.isActive == true) return
         captureMode = JarvisVad.Mode.busy
         captureJob = scope.launch(Dispatchers.IO) {
-            var record: AudioRecord? = null
-            try {
-                val sampleRate = 16_000
-                val chunkFrames = 320 // 20 ms
-                val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                val bufBytes = max(max(minBuf, 0), chunkFrames * 2 * 8)
-                record = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                            .build(),
-                    )
-                    .setBufferSizeInBytes(bufBytes)
-                    .build()
-                currentRecord = record
-                if (record.state != AudioRecord.STATE_INITIALIZED) {
-                    AppLog.voice.error { "Jarvis capture failed: not initialized" }
-                    return@launch
+            // One recording cycle: while muted the AudioRecord is released entirely and
+            // reopened on unmute, so the system microphone indicator turns off.
+            while (isActive && !ended) {
+                if (muted) {
+                    delay(120)
+                    continue
                 }
-                record.startRecording()
-                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    AppLog.voice.error { "Jarvis capture failed: not recording" }
-                    return@launch
-                }
-                AppLog.voice.notice { "Jarvis capture started sr=$sampleRate" }
-                val samples = ShortArray(chunkFrames)
-                var appliedMode = JarvisVad.Mode.off
-                var levelChunks = 0
-                var levelPeak = 0.0
-                while (isActive && !ended) {
-                    val read = record.read(samples, 0, chunkFrames, AudioRecord.READ_BLOCKING)
-                    if (read <= 0) {
-                        if (read < 0) {
-                            AppLog.voice.error { "Jarvis capture read error $read" }
-                            break
-                        }
-                        continue
-                    }
-                    if (muted) {
-                        if (appliedMode != JarvisVad.Mode.off) {
-                            vad.setMode(JarvisVad.Mode.off)
-                            appliedMode = JarvisVad.Mode.off
-                        }
-                        levels.setLevels(0f, levels.snapshot().assistant)
-                        continue
-                    }
-                    val mode = captureMode
-                    if (mode != appliedMode) {
-                        vad.setMode(mode)
-                        appliedMode = mode
-                    }
-                    val chunkBytes = ByteArray(read * 2)
-                    for (i in 0 until read) {
-                        val sample = samples[i].toInt()
-                        chunkBytes[i * 2] = (sample and 0xff).toByte()
-                        chunkBytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
-                    }
-                    levels.updateUser(chunkBytes)
-                    // One diagnostic line per call: whether the microphone delivers any energy at all.
-                    if (levelChunks < 100) {
-                        levelPeak = max(levelPeak, JarvisVad.rms(samples.copyOf(read)))
-                        levelChunks++
-                        if (levelChunks == 100) AppLog.voice.notice { "Jarvis capture peak=${levelPeak.toInt()}" }
-                    }
-                    for (event in vad.feed(samples, read)) {
-                        when (event) {
-                            is JarvisVad.Event.Utterance -> {
-                                captureMode = JarvisVad.Mode.busy
-                                val pcm = event.pcm
-                                scope.launch(Dispatchers.Main) { onUtterance(pcm) }
+                var record: AudioRecord? = null
+                try {
+                    val sampleRate = 16_000
+                    val chunkFrames = 320 // 20 ms
+                    val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                    val bufBytes = max(max(minBuf, 0), chunkFrames * 2 * 8)
+                    record = AudioRecord.Builder()
+                        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                .build(),
+                        )
+                        .setBufferSizeInBytes(bufBytes)
+                        .build()
+                    currentRecord = record
+                    if (record.state != AudioRecord.STATE_INITIALIZED) error("not initialized")
+                    record.startRecording()
+                    if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) error("not recording")
+                    AppLog.voice.notice { "Jarvis capture started sr=$sampleRate" }
+                    val samples = ShortArray(chunkFrames)
+                    var appliedMode = JarvisVad.Mode.off
+                    var levelChunks = 0
+                    var levelPeak = 0.0
+                    while (isActive && !ended && !muted) {
+                        val read = record.read(samples, 0, chunkFrames, AudioRecord.READ_BLOCKING)
+                        if (read <= 0) {
+                            if (read < 0) {
+                                AppLog.voice.error { "Jarvis capture read error $read" }
+                                break
                             }
-                            JarvisVad.Event.BargeIn -> scope.launch(Dispatchers.Main) { onBargeIn() }
+                            continue
+                        }
+                        val mode = captureMode
+                        if (mode != appliedMode) {
+                            vad.setMode(mode)
+                            appliedMode = mode
+                        }
+                        val chunkBytes = ByteArray(read * 2)
+                        for (i in 0 until read) {
+                            val sample = samples[i].toInt()
+                            chunkBytes[i * 2] = (sample and 0xff).toByte()
+                            chunkBytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
+                        }
+                        levels.updateUser(chunkBytes)
+                        // One diagnostic line per call: whether the microphone delivers any energy at all.
+                        if (levelChunks < 100) {
+                            levelPeak = max(levelPeak, JarvisVad.rms(samples.copyOf(read)))
+                            levelChunks++
+                            if (levelChunks == 100) AppLog.voice.notice { "Jarvis capture peak=${levelPeak.toInt()}" }
+                        }
+                        for (event in vad.feed(samples, read)) {
+                            when (event) {
+                                is JarvisVad.Event.Utterance -> {
+                                    captureMode = JarvisVad.Mode.busy
+                                    val pcm = event.pcm
+                                    scope.launch(Dispatchers.Main) { onUtterance(pcm) }
+                                }
+                                JarvisVad.Event.BargeIn -> scope.launch(Dispatchers.Main) { onBargeIn() }
+                            }
                         }
                     }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    AppLog.voice.error { "Jarvis capture failed: ${error.javaClass.simpleName}" }
+                    delay(1200)
+                } finally {
+                    vad.setMode(JarvisVad.Mode.off)
+                    runCatching { record?.stop() }
+                    runCatching { record?.release() }
+                    if (currentRecord === record) currentRecord = null
+                    levels.setLevels(0f, levels.snapshot().assistant)
+                    val mutedNow = muted && !ended
+                    AppLog.voice.notice {
+                        if (mutedNow) "Jarvis capture stopped (microphone off)" else "Jarvis capture stopped"
+                    }
                 }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                AppLog.voice.error { "Jarvis capture failed: ${error.javaClass.simpleName}" }
-            } finally {
-                runCatching { record?.stop() }
-                runCatching { record?.release() }
-                if (currentRecord === record) currentRecord = null
-                levels.setLevels(0f, levels.snapshot().assistant)
-                AppLog.voice.notice { "Jarvis capture stopped" }
             }
         }
     }

@@ -48,6 +48,7 @@ class JarvisWakeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
     @Volatile private var stopRequested = false
+    @Volatile private var micEnabled = true
     private var model: Model? = null
     private var record: AudioRecord? = null
     private var recognizer: Recognizer? = null
@@ -58,6 +59,7 @@ class JarvisWakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        micEnabled = isMicEnabled(this)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             AppLog.voice.notice { "Jarvis wake skipped: microphone permission missing" }
             stopSelf()
@@ -79,9 +81,26 @@ class JarvisWakeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP ||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_MIC_OFF -> {
+                micEnabled = false
+                persistMicEnabled(false)
+                AppLog.voice.notice { "Jarvis wake microphone turned off from notification" }
+                updateNotification()
+                return START_NOT_STICKY
+            }
+            ACTION_MIC_ON -> {
+                micEnabled = true
+                persistMicEnabled(true)
+                AppLog.voice.notice { "Jarvis wake microphone turned on from notification" }
+                updateNotification()
+            }
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -90,6 +109,10 @@ class JarvisWakeService : Service() {
             job = scope.launch { runWakeLoop() }
         }
         return START_NOT_STICKY
+    }
+
+    private fun persistMicEnabled(enabled: Boolean) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_WAKE_MIC, enabled).apply()
     }
 
     override fun onDestroy() {
@@ -107,9 +130,23 @@ class JarvisWakeService : Service() {
 
     private suspend fun runWakeLoop() {
         var pausedLogged = false
+        var micPausedLogged = false
         runCatching { LibVosk.setLogLevel(LogLevel.WARNINGS) }
         while (scope.isActive && !stopRequested) {
             try {
+                if (!micEnabled) {
+                    releaseInput()
+                    if (!micPausedLogged) {
+                        micPausedLogged = true
+                        AppLog.voice.notice { "Jarvis wake listening paused (microphone off)" }
+                    }
+                    delay(200)
+                    continue
+                }
+                if (micPausedLogged) {
+                    micPausedLogged = false
+                    AppLog.voice.notice { "Jarvis wake listening resumed (microphone on)" }
+                }
                 if (JarvisWakeControl.callActive) {
                     releaseInput()
                     if (!pausedLogged) {
@@ -140,7 +177,7 @@ class JarvisWakeService : Service() {
                 var ticks = 0
                 try {
                     AppLog.voice.notice { "Jarvis wake listening" }
-                    while (scope.isActive && !stopRequested && !JarvisWakeControl.callActive) {
+                    while (scope.isActive && !stopRequested && micEnabled && !JarvisWakeControl.callActive) {
                         // Debug-only: pick up a pushed test clip without restarting the service.
                         if (debuggable && ++ticks % 10 == 0 && File(filesDir, DEBUG_PCM).isFile) break
                         val read = rec.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
@@ -220,7 +257,7 @@ class JarvisWakeService : Service() {
         var detected = false
         var offset = 0
         try {
-            while (offset < bytes.size && scope.isActive && !stopRequested) {
+            while (offset < bytes.size && scope.isActive && !stopRequested && micEnabled) {
                 val count = minOf(CHUNK_BYTES, bytes.size - offset)
                 val chunk = bytes.copyOfRange(offset, offset + count)
                 offset += count
@@ -336,6 +373,18 @@ class JarvisWakeService : Service() {
         )
     }
 
+    private fun updateNotification() {
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification()) }
+    }
+
+    private fun actionPending(action: String, requestCode: Int): PendingIntent =
+        PendingIntent.getService(
+            this,
+            requestCode,
+            Intent(this, JarvisWakeService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
     private fun buildNotification(): Notification {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
             PendingIntent.getActivity(
@@ -345,13 +394,22 @@ class JarvisWakeService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
+        val micOff = !micEnabled
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_voice_call_notification)
-            .setContentTitle(getString(R.string.voice_jarvis_wake_title))
-            .setContentText(getString(R.string.voice_jarvis_wake_text))
+            .setContentTitle(getString(if (micOff) R.string.voice_jarvis_wake_mic_off_title else R.string.voice_jarvis_wake_title))
+            .setContentText(getString(if (micOff) R.string.voice_jarvis_wake_mic_off_text else R.string.voice_jarvis_wake_text))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    getString(if (micOff) R.string.voice_jarvis_wake_mic_on else R.string.voice_jarvis_wake_mic_off),
+                    actionPending(if (micOff) ACTION_MIC_ON else ACTION_MIC_OFF, if (micOff) 2 else 1),
+                ).build(),
+            )
         if (open != null) builder.setContentIntent(open)
         return builder.build()
     }
@@ -359,6 +417,10 @@ class JarvisWakeService : Service() {
     companion object {
         const val ACTION_JARVIS_WAKE = "ai.opencode.feature.voice.jarvis.action.JARVIS_WAKE"
         private const val ACTION_STOP = "ai.opencode.feature.voice.jarvis.action.STOP"
+        private const val ACTION_MIC_OFF = "ai.opencode.feature.voice.jarvis.action.MIC_OFF"
+        private const val ACTION_MIC_ON = "ai.opencode.feature.voice.jarvis.action.MIC_ON"
+        private const val PREFS = "jarvis_mobile"
+        private const val KEY_WAKE_MIC = "wake_mic_enabled"
         private const val CHANNEL = "jarvis_wake"
         private const val NOTIFICATION_ID = 47833
         private const val SAMPLE_RATE = 16_000
@@ -367,6 +429,10 @@ class JarvisWakeService : Service() {
         private const val MODEL_ASSET = "jarvis/vosk-model-small-ru-0.22.zip"
         private const val MODEL_DIR = "vosk-model-small-ru-0.22"
         private const val DEBUG_PCM = "jarvis-wake-test.pcm"
+
+        /** Whether the wake-word microphone is allowed to listen (on by default). */
+        fun isMicEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WAKE_MIC, true)
 
         fun start(context: Context) {
             if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return

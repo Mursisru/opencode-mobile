@@ -201,4 +201,8 @@
     <string name="voice_jarvis_wake_channel">Слово активации Джарвиса</string>
     <string name="voice_jarvis_wake_title">Джарвис ждёт слово «Джарвис»</string>
     <string name="voice_jarvis_wake_text">Скажите «Джарвис», чтобы начать звонок</string>
+    <string name="voice_jarvis_wake_mic_off">Выключить микрофон</string>
+    <string name="voice_jarvis_wake_mic_on">Включить микрофон</string>
+    <string name="voice_jarvis_wake_mic_off_title">Микрофон Джарвиса выключен</string>
+    <string name="voice_jarvis_wake_mic_off_text">Нажмите, чтобы снова слушать «Джарвис»</string>
 </resources>
