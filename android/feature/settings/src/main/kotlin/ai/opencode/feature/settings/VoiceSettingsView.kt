@@ -96,6 +96,7 @@ internal fun rememberVoiceSharedRevision(): Any {
     val values = listOf(
         remember { shared(SharedKeys.voiceModeEnabled).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.voiceEngine).flow }.collectAsState().value,
+        remember { shared(VoiceSharedKeys.jarvisVoiceSelected).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.callVoice).flow }.collectAsState().value,
         remember { shared(SharedKeys.raiseToTalk).flow }.collectAsState().value,
         remember { shared(SharedKeys.openAIAPIKey).flow }.collectAsState().value,
@@ -130,6 +131,12 @@ internal fun rememberVoiceState(voice: VoiceStore): VoiceSettingsFeature.State {
  * Settings › Voice. 1. Enable Voice; 2. the Voice Provider row and Model; for Grok, Model (provider
  * plus model) and its xAI Key row. Then Voice; 3. Raise to Talk and Call History.
  */
+/** Settings › Voice › Model choices: the cloud voice engines plus Jarvis on the paired computer. */
+private sealed interface VoiceModelChoice {
+    data class Engine(val engine: VoiceEngine) : VoiceModelChoice
+    data object Jarvis : VoiceModelChoice
+}
+
 @Composable
 fun VoiceSettingsView(store: SettingsStore) {
     val voice = rememberVoiceStore(store)
@@ -148,6 +155,7 @@ fun VoiceSettingsView(store: SettingsStore) {
     val callSetupHeader = stringResource(R.string.settings_voice_call_setup_header)
     val callsHeader = stringResource(R.string.settings_voice_calls_header)
     val raiseToTalkHint = stringResource(R.string.settings_voice_raise_to_talk_hint)
+    val jarvisSetupDescription = stringResource(R.string.settings_voice_jarvis_setup_description)
 
     SettingsPageScaffold(title = stringResource(R.string.settings_voice_title), store = store) {
         item(key = "scope") {
@@ -178,32 +186,46 @@ fun VoiceSettingsView(store: SettingsStore) {
             settingsSection(
                 key = "configuration",
                 header = callSetupHeader,
-                description = keySource.footer.removeSuffix("."),
+                description = if (state.jarvisVoiceSelected) jarvisSetupDescription else keySource.footer.removeSuffix("."),
             ) {
                 var first = true
                 fun divider() = if (first) { first = false; false } else true
-                if (state.showsProviderRow) {
+                if (state.showsProviderRow && !state.jarvisVoiceSelected) {
                     divider()
                     VoiceProviderSettingsRow(state) { store.send(SettingsFeature.Action.PagePushed(SettingsPage.VoiceProvider())) }
                 }
                 val route = state.route
-                if (route != VoiceRoute.Server(VoiceRoute.ServerRoute.GeminiLive)) {
+                if (state.jarvisVoiceSelected || route != VoiceRoute.Server(VoiceRoute.ServerRoute.GeminiLive)) {
                     if (divider()) SettingsDivider()
+                    val modelSelection: VoiceModelChoice =
+                        if (state.jarvisVoiceSelected) VoiceModelChoice.Jarvis else VoiceModelChoice.Engine(state.voiceEngine)
                     SettingsMenuRow(
                         title = stringResource(R.string.settings_voice_model),
                         value = state.modelRowValue,
-                        selection = state.voiceEngine,
+                        selection = modelSelection,
                         sections = VoiceProvider.allCases.map { provider ->
-                            provider.displayName to provider.engines.map { SettingsMenuOption(it, it.title) }
-                        },
-                        onSelect = {
-                            voice.send(VoiceSettingsFeature.Action.VoiceEngineChanged(it))
-                            settings(HomeSettingsFeature.Action.VoiceEngineChanged(it))
+                            provider.displayName to provider.engines.map { engine ->
+                                SettingsMenuOption<VoiceModelChoice>(VoiceModelChoice.Engine(engine), engine.title)
+                            }
+                        } + listOf<Pair<String?, List<SettingsMenuOption<VoiceModelChoice>>>>(
+                            null to listOf(SettingsMenuOption<VoiceModelChoice>(VoiceModelChoice.Jarvis, "Jarvis")),
+                        ),
+                        onSelect = { choice ->
+                            when (choice) {
+                                is VoiceModelChoice.Engine -> {
+                                    voice.send(VoiceSettingsFeature.Action.JarvisVoiceSelectedChanged(false))
+                                    voice.send(VoiceSettingsFeature.Action.VoiceEngineChanged(choice.engine))
+                                    settings(HomeSettingsFeature.Action.VoiceEngineChanged(choice.engine))
+                                }
+                                VoiceModelChoice.Jarvis -> {
+                                    voice.send(VoiceSettingsFeature.Action.JarvisVoiceSelectedChanged(true))
+                                }
+                            }
                         },
                         accessibilityLabel = stringResource(R.string.settings_voice_model_description),
                     )
                 }
-                if (!state.showsProviderRow) {
+                if (!state.showsProviderRow && !state.jarvisVoiceSelected) {
                     if (divider()) SettingsDivider()
                     KeyRow(state, reduceMotion) { voice.send(VoiceSettingsFeature.Action.KeyRowTapped) }
                     // Under Reduce Motion it fades in place.
@@ -218,12 +240,14 @@ fun VoiceSettingsView(store: SettingsStore) {
                         }
                     }
                 }
-                if (divider()) SettingsDivider()
-                SettingsChoiceRow(
-                    stringResource(R.string.settings_voice_call_voice),
-                    value = CallVoicePicker.rowValue(state.callVoice, state.voiceEngine),
-                ) { store.send(SettingsFeature.Action.PagePushed(SettingsPage.CallVoicePicker)) }
-                if (state.showsDelegatorRow) {
+                if (!state.jarvisVoiceSelected) {
+                    if (divider()) SettingsDivider()
+                    SettingsChoiceRow(
+                        stringResource(R.string.settings_voice_call_voice),
+                        value = CallVoicePicker.rowValue(state.callVoice, state.voiceEngine),
+                    ) { store.send(SettingsFeature.Action.PagePushed(SettingsPage.CallVoicePicker)) }
+                }
+                if (state.showsDelegatorRow && !state.jarvisVoiceSelected) {
                     SettingsDivider()
                     VoiceDelegatorSettingsRow(state) { store.send(SettingsFeature.Action.PagePushed(SettingsPage.VoiceDelegator)) }
                 }

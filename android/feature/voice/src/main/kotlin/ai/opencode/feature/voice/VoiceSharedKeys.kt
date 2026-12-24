@@ -15,6 +15,9 @@ object VoiceSharedKeys {
     /** Voice engine for new calls. Defaults to GPT-Live, including for users upgrading from builds that only had Realtime. */
     val voiceEngine = SharedKey.appStorage("voice-engine", VoiceEngine.gptLive)
 
+    /** Settings › Voice › Model: Jarvis (the paired computer's OpenCode Jarvis plugin) instead of a cloud voice engine. */
+    val jarvisVoiceSelected = SharedKey.appStorage("jarvis-voice-selected", false)
+
     /** The provider a server brokers calls on (Voice Provider). Defaults to OpenAI. */
     val serverVoiceProvider = SharedKey.appStorage("server-voice-provider", ServerVoiceProvider.openAI)
 

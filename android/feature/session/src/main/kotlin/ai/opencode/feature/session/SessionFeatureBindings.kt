@@ -18,9 +18,15 @@ import ai.opencode.feature.session.SessionFeature.State
 import ai.opencode.feature.composer.ComposerAutocompleteAction
 import ai.opencode.feature.composer.ComposerAutocompleteReducer
 import ai.opencode.feature.composer.DictationFeature
+import ai.opencode.core.dependencies.AppContext
+import ai.opencode.core.dependencies.dependency
+import ai.opencode.core.sharing.shared
 import ai.opencode.feature.voice.DotScopeSimulation
 import ai.opencode.feature.transcript.markdown.MarkdownQuote
 import ai.opencode.feature.voice.VoiceFeature
+import ai.opencode.feature.voice.VoiceSharedKeys
+import ai.opencode.feature.voice.jarvis.JarvisCallActivity
+import android.content.Intent
 import ai.opencode.server.OpenCodeClientError
 import ai.opencode.server.model.OpenCodeProject
 import kotlin.time.Duration.Companion.seconds
@@ -127,7 +133,10 @@ internal fun SessionFeature.reduceCallAndBindings(state: State, action: Action):
 
     Action.VoiceTapped ->
         if (state.voice != null) Reduced(state, Effect.send(Action.voicePresented(VoiceFeature.Action.EndTapped)))
-        else callAfterDictation(state, atEar = false) ?: startCall(state)
+        else if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
+            val yielded = yieldDictation(state)
+            Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall()))
+        } else callAfterDictation(state, atEar = false) ?: startCall(state)
 
     is Action.CallAudioYielded -> {
         if (state.voice != null) {
@@ -323,8 +332,17 @@ private fun SessionFeature.callAfterDictation(state: State, atEar: Boolean): Red
     return Reduced(yielded.state, Effect.concatenate(yielded.effect, Effect.send(Action.CallAudioYielded(atEar))))
 }
 
+private fun openJarvisCall(): Effect<Action> = Effect.run {
+    val context = dependency(AppContext)
+    context.startActivity(Intent(context, JarvisCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 /** Starts a call on this screen's session or draft, or asks the root to. */
 private fun SessionFeature.startCall(state: State): Reduced<State, Action> {
+    if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
+        val yielded = yieldDictation(state)
+        return Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall()))
+    }
     if (state.callsFromRoot) {
         // The call takes the mic, as below; the root owns the call.
         val yielded = yieldDictation(state)

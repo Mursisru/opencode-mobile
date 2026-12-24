@@ -68,6 +68,7 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
         val voiceServer: VoiceServerChoice get() = shared(VoiceSharedKeys.voiceServerChoice).value
         val voiceModeEnabled: Boolean get() = shared(SharedKeys.voiceModeEnabled).value
         val voiceEngine: VoiceEngine get() = shared(VoiceSharedKeys.voiceEngine).value
+        val jarvisVoiceSelected: Boolean get() = shared(VoiceSharedKeys.jarvisVoiceSelected).value
         val callVoice: CallVoice get() = shared(VoiceSharedKeys.callVoice).value
         val raiseToTalk: Boolean get() = shared(SharedKeys.raiseToTalk).value
         val openAIAPIKey: String? get() = shared(SharedKeys.openAIAPIKey).value
@@ -76,7 +77,12 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
 
         val activeProvider: VoiceProvider get() = voiceEngine.provider
         /** The model alone while Voice Provider names who runs it. */
-        val modelRowValue: String get() = if (showsProviderRow) voiceEngine.title else voiceEngine.providerModelTitle
+        val modelRowValue: String
+            get() = when {
+                jarvisVoiceSelected -> localized(R.string.settings_voice_model_jarvis)
+                showsProviderRow -> voiceEngine.title
+                else -> voiceEngine.providerModelTitle
+            }
 
         /**
          * The Voice Provider row stands in for the key row. Grok always uses this phone's xAI key,
@@ -125,6 +131,7 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
         data object Task : Action
         data class VoiceModeEnabledChanged(val on: Boolean) : Action
         data class VoiceEngineChanged(val engine: VoiceEngine) : Action
+        data class JarvisVoiceSelectedChanged(val selected: Boolean) : Action
         data object RouteChanged : Action
         data object KeyRowTapped : Action
         data class ApiKeyEdited(val value: String) : Action
@@ -194,6 +201,14 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
                 val verified = verifyCurrentKey(stopped.state, debounce = true)
                 Reduced(verified.state, Effect.merge(stopped.effect, verified.effect))
             }
+        }
+        is Action.JarvisVoiceSelectedChanged -> {
+            shared(VoiceSharedKeys.jarvisVoiceSelected).set(action.selected)
+            val stopped = stopPreview(state)
+            Reduced(
+                stopped.state,
+                Effect.merge(Effect.cancel(CancelID.VerifyKey), stopped.effect),
+            )
         }
         Action.RouteChanged ->
             if (!state.keySource.isPhoneKey) {
