@@ -35,6 +35,7 @@ fun VoiceFeature.State.setActiveRoute(
 )
 
 internal fun VoiceFeature.startCall(state: VoiceFeature.State): Reduced<VoiceFeature.State, VoiceFeature.Action> {
+    if (state.jarvis) return startJarvisCall(state)
     var next = state
     val target = next.target
     val selectedEngine = next.resolvedEngine

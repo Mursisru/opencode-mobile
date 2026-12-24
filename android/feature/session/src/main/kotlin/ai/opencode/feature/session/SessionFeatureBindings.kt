@@ -18,15 +18,11 @@ import ai.opencode.feature.session.SessionFeature.State
 import ai.opencode.feature.composer.ComposerAutocompleteAction
 import ai.opencode.feature.composer.ComposerAutocompleteReducer
 import ai.opencode.feature.composer.DictationFeature
-import ai.opencode.core.dependencies.AppContext
-import ai.opencode.core.dependencies.dependency
 import ai.opencode.core.sharing.shared
 import ai.opencode.feature.voice.DotScopeSimulation
 import ai.opencode.feature.transcript.markdown.MarkdownQuote
 import ai.opencode.feature.voice.VoiceFeature
 import ai.opencode.feature.voice.VoiceSharedKeys
-import ai.opencode.feature.voice.jarvis.JarvisCallActivity
-import android.content.Intent
 import ai.opencode.server.OpenCodeClientError
 import ai.opencode.server.model.OpenCodeProject
 import kotlin.time.Duration.Companion.seconds
@@ -133,10 +129,7 @@ internal fun SessionFeature.reduceCallAndBindings(state: State, action: Action):
 
     Action.VoiceTapped ->
         if (state.voice != null) Reduced(state, Effect.send(Action.voicePresented(VoiceFeature.Action.EndTapped)))
-        else if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
-            val yielded = yieldDictation(state)
-            Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall(state)))
-        } else callAfterDictation(state, atEar = false) ?: startCall(state)
+        else callAfterDictation(state, atEar = false) ?: startCall(state)
 
     is Action.CallAudioYielded -> {
         if (state.voice != null) {
@@ -332,25 +325,8 @@ private fun SessionFeature.callAfterDictation(state: State, atEar: Boolean): Red
     return Reduced(yielded.state, Effect.concatenate(yielded.effect, Effect.send(Action.CallAudioYielded(atEar))))
 }
 
-private fun openJarvisCall(state: SessionFeature.State): Effect<Action> = Effect.run {
-    val context = dependency(AppContext)
-    val intent = Intent(context, JarvisCallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val session = state.session
-    if (session != null) {
-        intent.putExtra(JarvisCallActivity.EXTRA_SESSION_ID, session.id)
-        intent.putExtra(JarvisCallActivity.EXTRA_DIRECTORY, session.directory)
-    } else {
-        state.draftProject?.let { intent.putExtra(JarvisCallActivity.EXTRA_DIRECTORY, it.directory) }
-    }
-    context.startActivity(intent)
-}
-
 /** Starts a call on this screen's session or draft, or asks the root to. */
 private fun SessionFeature.startCall(state: State): Reduced<State, Action> {
-    if (shared(VoiceSharedKeys.jarvisVoiceSelected).value) {
-        val yielded = yieldDictation(state)
-        return Reduced(yielded.state, Effect.merge(yielded.effect, openJarvisCall(state)))
-    }
     if (state.callsFromRoot) {
         // The call takes the mic, as below; the root owns the call.
         val yielded = yieldDictation(state)
@@ -369,12 +345,14 @@ private fun SessionFeature.warmPhoneConnection(state: State): Effect<Action> {
 
 private fun SessionFeature.startOwnCall(state: State): Reduced<State, Action> {
     val session = state.session
+    val jarvis = shared(VoiceSharedKeys.jarvisVoiceSelected).value
     if (session != null) {
         // The call takes the mic: like any interruption, the words heard so far wait in the draft.
         val yielded = yieldDictation(state)
         val stopped = yielded.state
         val active = if (stopped.isRunning) stopped.activeFamilySessionIDs + session.id else stopped.activeFamilySessionIDs
         val voice = VoiceFeature.State(stopped.server, session).let { it.copy(
+            jarvis = jarvis,
             replyWatch = it.replyWatch.copy(activeSessionIDs = active),
             viewing = stopped.browser.viewing,
         ) }
@@ -386,6 +364,7 @@ private fun SessionFeature.startOwnCall(state: State): Reduced<State, Action> {
     val yielded = yieldDictation(state)
     var next = yielded.state
     val voice = VoiceFeature.State(next.server, project.directory, next.currentModel).let { it.copy(
+        jarvis = jarvis,
         replyWatch = it.replyWatch.copy(activeSessionIDs = next.activeFamilySessionIDs),
         viewing = next.browser.viewing,
     ) }

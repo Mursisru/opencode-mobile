@@ -1,6 +1,7 @@
 package ai.opencode.feature.voice.jarvis
 
 import ai.opencode.core.log.AppLog
+import ai.opencode.feature.voice.VoiceAudioLevels
 import ai.opencode.server.OpenCodeLiveContentEvent
 import ai.opencode.server.OpenCodeServer
 import ai.opencode.server.OpenCodeServerEvent
@@ -27,8 +28,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -41,6 +45,16 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+/** Semantic events from the Jarvis backend, mapped by VoiceFeature onto its call state. */
+sealed interface JarvisCallEvent {
+    data object Connected : JarvisCallEvent
+    data class UserTranscript(val text: String) : JarvisCallEvent
+    data class AssistantPhrase(val text: String) : JarvisCallEvent
+    data object PlaybackFinished : JarvisCallEvent
+    data class Failed(val message: String) : JarvisCallEvent
+    data class Closed(val reason: String) : JarvisCallEvent
+}
+
 /**
  * Runs one Jarvis voice call on the phone against the paired computer's `jarvis` plugin:
  * AudioRecord + VAD -> `transcribe` -> `ask`, SSE `session.text.*`/`execution.*` -> phrase
@@ -52,7 +66,7 @@ class JarvisCallCoordinator(
     private val sessionID: String,
     private val cacheDir: File,
     private val scope: CoroutineScope,
-    private val onRemoteClosed: (String) -> Unit = {},
+    private val levels: VoiceAudioLevels,
 ) {
     enum class Phase { connecting, greeting, listening, transcribing, thinking, speaking, answering, error, ended }
 
@@ -68,7 +82,21 @@ class JarvisCallCoordinator(
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
+    private val _events = MutableSharedFlow<JarvisCallEvent>(extraBufferCapacity = 64)
+    val events: SharedFlow<JarvisCallEvent> = _events.asSharedFlow()
+
     @Volatile private var ended = false
+    @Volatile private var muted = false
+
+    private fun emitEvent(event: JarvisCallEvent) {
+        _events.tryEmit(event)
+    }
+
+    fun setMuted(value: Boolean) {
+        muted = value
+        levels.isMuted = value
+        if (value) levels.setLevels(0f, levels.snapshot().assistant)
+    }
     private var started = false
     private var eventsJob: Job? = null
     private var captureJob: Job? = null
@@ -103,22 +131,31 @@ class JarvisCallCoordinator(
 
     private suspend fun startInternal() {
         try {
+            levels.reset()
+            levels.isMuted = false
             _ui.update { it.copy(phase = Phase.connecting) }
             val ping = jarvisPing(server, directory)
             AppLog.voice.notice { "Jarvis call ping ok version=${ping.version}" }
             jarvisVoiceState(server, directory, true, sessionID)
+            emitEvent(JarvisCallEvent.Connected)
             eventsJob = scope.launch { eventsLoop() }
             _ui.update { it.copy(phase = Phase.greeting, caption = GREETING) }
+            emitEvent(JarvisCallEvent.AssistantPhrase(GREETING))
             try {
-                val said = jarvisSpeak(server, directory, GREETING, "silero", "eugene")
-                AppLog.voice.notice { "Jarvis call greeting ok chars=${GREETING.length} audio=${said.audioBase64.length} ms=${said.ms}" }
-                if (!ended && said.audioBase64.isNotEmpty()) {
-                    playWav(Base64.decode(said.audioBase64, Base64.DEFAULT))
+                try {
+                    val said = jarvisSpeak(server, directory, GREETING, "silero", "eugene")
+                    AppLog.voice.notice { "Jarvis call greeting ok chars=${GREETING.length} audio=${said.audioBase64.length} ms=${said.ms}" }
+                    if (!ended && said.audioBase64.isNotEmpty()) {
+                        playWav(Base64.decode(said.audioBase64, Base64.DEFAULT))
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    AppLog.voice.error { "Jarvis greeting failed: ${error.javaClass.simpleName}" }
                 }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                AppLog.voice.error { "Jarvis greeting failed: ${error.javaClass.simpleName}" }
+            } finally {
+                levels.clearAssistant()
+                emitEvent(JarvisCallEvent.PlaybackFinished)
             }
             if (ended) return
             startCapture()
@@ -127,12 +164,9 @@ class JarvisCallCoordinator(
             throw cancel
         } catch (error: Exception) {
             AppLog.voice.error { "Jarvis call failed: ${error.javaClass.simpleName}" }
-            _ui.update {
-                it.copy(
-                    phase = Phase.error,
-                    error = error.message?.take(160) ?: error.javaClass.simpleName,
-                )
-            }
+            val message = error.message?.take(160) ?: error.javaClass.simpleName
+            _ui.update { it.copy(phase = Phase.error, error = message) }
+            emitEvent(JarvisCallEvent.Failed(message))
         }
     }
 
@@ -161,8 +195,9 @@ class JarvisCallCoordinator(
         speakJob?.cancel(); speakJob = null
         turnJob?.cancel(); turnJob = null
         captureJob?.cancel(); captureJob = null
-        runCatching { currentRecord?.stop() }
+        currentRecord?.let { runCatching { it.stop() } }
         stopPlayer()
+        levels.reset()
         val question = pendingQuestion
         pendingQuestion = null
         awaitingAnswer = false
@@ -225,7 +260,7 @@ class JarvisCallCoordinator(
         if (ended) return
         AppLog.voice.notice { "Jarvis call closed by server reason=$reason" }
         end(reason)
-        onRemoteClosed(reason)
+        emitEvent(JarvisCallEvent.Closed(reason))
     }
 
     private fun handleQuestion(data: JsonElement?) {
@@ -336,6 +371,7 @@ class JarvisCallCoordinator(
             while (!ended) {
                 val phrase = phraseQueue.removeFirstOrNull() ?: break
                 captureMode = JarvisVad.Mode.speaking
+                emitEvent(JarvisCallEvent.AssistantPhrase(phrase.display))
                 _ui.update { state ->
                     val previous = if (state.caption.isNotEmpty() && state.caption != phrase.display) state.caption else state.previousCaption
                     state.copy(phase = Phase.speaking, caption = phrase.display, previousCaption = previous)
@@ -389,6 +425,8 @@ class JarvisCallCoordinator(
 
     private fun onSpeechDrained() {
         if (ended) return
+        levels.clearAssistant()
+        emitEvent(JarvisCallEvent.PlaybackFinished)
         if (awaitingAnswer && pendingQuestion != null) {
             _ui.update { it.copy(phase = Phase.answering) }
             captureMode = JarvisVad.Mode.listening
@@ -429,6 +467,8 @@ class JarvisCallCoordinator(
         speakJob?.cancel(); speakJob = null
         turnJob?.cancel(); turnJob = null
         stopPlayer()
+        levels.clearAssistant()
+        emitEvent(JarvisCallEvent.PlaybackFinished)
         parts.clear()
         val question = pendingQuestion
         pendingQuestion = null
@@ -469,6 +509,19 @@ class JarvisCallCoordinator(
             return
         }
         currentPlayer = player
+        val wav = parseWav(bytes)
+        val levelJob = if (wav != null) {
+            scope.launch {
+                while (currentPlayer === player) {
+                    val position = runCatching { player.currentPosition }.getOrNull() ?: break
+                    val frame = (position.coerceAtLeast(0).toLong() * wav.sampleRate / 1000L).toInt()
+                    if (frame >= wav.samples.size) break
+                    val count = (wav.sampleRate / 20).coerceAtLeast(1).coerceAtMost(wav.samples.size - frame)
+                    levels.updateAssistant(wav.samples, frame, count)
+                    delay(40)
+                }
+            }
+        } else null
         try {
             suspendCancellableCoroutine<Unit> { cont ->
                 fun finish() {
@@ -486,6 +539,8 @@ class JarvisCallCoordinator(
                 player.start()
             }
         } finally {
+            levelJob?.cancel()
+            levels.clearAssistant()
             if (currentPlayer === player) currentPlayer = null
             runCatching { player.release() }
             file.delete()
@@ -540,11 +595,6 @@ class JarvisCallCoordinator(
                 var levelChunks = 0
                 var levelPeak = 0.0
                 while (isActive && !ended) {
-                    val mode = captureMode
-                    if (mode != appliedMode) {
-                        vad.setMode(mode)
-                        appliedMode = mode
-                    }
                     val read = record.read(samples, 0, chunkFrames, AudioRecord.READ_BLOCKING)
                     if (read <= 0) {
                         if (read < 0) {
@@ -553,6 +603,26 @@ class JarvisCallCoordinator(
                         }
                         continue
                     }
+                    if (muted) {
+                        if (appliedMode != JarvisVad.Mode.off) {
+                            vad.setMode(JarvisVad.Mode.off)
+                            appliedMode = JarvisVad.Mode.off
+                        }
+                        levels.setLevels(0f, levels.snapshot().assistant)
+                        continue
+                    }
+                    val mode = captureMode
+                    if (mode != appliedMode) {
+                        vad.setMode(mode)
+                        appliedMode = mode
+                    }
+                    val chunkBytes = ByteArray(read * 2)
+                    for (i in 0 until read) {
+                        val sample = samples[i].toInt()
+                        chunkBytes[i * 2] = (sample and 0xff).toByte()
+                        chunkBytes[i * 2 + 1] = ((sample shr 8) and 0xff).toByte()
+                    }
+                    levels.updateUser(chunkBytes)
                     // One diagnostic line per call: whether the microphone delivers any energy at all.
                     if (levelChunks < 100) {
                         levelPeak = max(levelPeak, JarvisVad.rms(samples.copyOf(read)))
@@ -578,6 +648,7 @@ class JarvisCallCoordinator(
                 runCatching { record?.stop() }
                 runCatching { record?.release() }
                 if (currentRecord === record) currentRecord = null
+                levels.setLevels(0f, levels.snapshot().assistant)
                 AppLog.voice.notice { "Jarvis capture stopped" }
             }
         }
@@ -616,6 +687,7 @@ class JarvisCallCoordinator(
                 resumeAfterFailure()
                 return@launch
             }
+            emitEvent(JarvisCallEvent.UserTranscript(text))
             val question = pendingQuestion
             if (awaitingAnswer && question != null) {
                 val option = JarvisSpeech.matchOption(text, question.labels)
@@ -682,3 +754,50 @@ class JarvisCallCoordinator(
 
 private fun JsonElement?.str(name: String): String? =
     ((this as? JsonObject)?.get(name) as? JsonPrimitive)?.contentOrNull
+
+private class WavAudio(val samples: FloatArray, val sampleRate: Int)
+
+/** Mono/16-bit PCM of a synthesized WAV, for driving the call orb's assistant voice signal. */
+private fun parseWav(bytes: ByteArray): WavAudio? {
+    if (bytes.size < 44 || String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF") return null
+    var offset = 12
+    var channels = 0
+    var sampleRate = 0
+    while (offset + 8 <= bytes.size) {
+        val id = String(bytes, offset, 4, Charsets.US_ASCII)
+        val size = leInt(bytes, offset + 4)
+        if (size < 0) return null
+        val body = offset + 8
+        if (id == "fmt " && body + 16 <= bytes.size) {
+            val format = leShort(bytes, body)
+            channels = leShort(bytes, body + 2)
+            sampleRate = leInt(bytes, body + 4)
+            val bits = leShort(bytes, body + 14)
+            if (format != 1 || channels !in 1..2 || bits != 16 || sampleRate <= 0) return null
+        } else if (id == "data") {
+            if (channels == 0 || sampleRate <= 0) return null
+            val available = minOf(size, bytes.size - body)
+            val frames = available / (2 * channels)
+            if (frames <= 0) return null
+            val samples = FloatArray(frames)
+            var p = body
+            for (i in 0 until frames) {
+                val raw = leShort(bytes, p).toShort().toInt()
+                samples[i] = raw / 32768f
+                p += 2 * channels
+            }
+            return WavAudio(samples, sampleRate)
+        }
+        offset = body + size + (size and 1)
+    }
+    return null
+}
+
+private fun leShort(b: ByteArray, o: Int): Int =
+    (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
+
+private fun leInt(b: ByteArray, o: Int): Int =
+    (b[o].toInt() and 0xff) or
+        ((b[o + 1].toInt() and 0xff) shl 8) or
+        ((b[o + 2].toInt() and 0xff) shl 16) or
+        ((b[o + 3].toInt() and 0xff) shl 24)

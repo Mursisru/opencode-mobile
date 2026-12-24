@@ -22,7 +22,9 @@ import ai.opencode.feature.settings.SettingsFeature
 import ai.opencode.feature.system.share.ShareInboxClient
 import ai.opencode.feature.voice.ReplyWatch
 import ai.opencode.feature.voice.VoiceFeature
+import ai.opencode.feature.voice.VoiceSharedKeys
 import ai.opencode.feature.voice.VoiceWorkClient
+import ai.opencode.core.sharing.shared
 import ai.opencode.feature.voice.tracksSessionDelegatorTools
 import ai.opencode.server.OpenCodeLiveContentEvent
 
@@ -88,7 +90,7 @@ internal fun HomeFeature.startCallOnTop(state: State): HomeReduced {
     if (root.voice?.phase?.isTerminal == true) s = s.updatingDetail { it.copy(voice = null) }
     if (s.sessionDetail?.voice != null) return Reduced(s)
     if (!root.isVoiceAvailable) return Reduced(s.showingSettings())
-    var voice = VoiceFeature.State(s.server, top)
+    var voice = VoiceFeature.State(s.server, top).copy(jarvis = shared(VoiceSharedKeys.jarvisVoiceSelected).value)
     voice = voice.copy(replyWatch = voice.replyWatch.copy(activeSessionIDs = s.activeSessionIDs), viewing = topScreen.browser.viewing)
     s = s.updatingDetail { it.copy(voice = voice).reconcileInvariants(targetScreen = topScreen) }
     return Reduced(s)

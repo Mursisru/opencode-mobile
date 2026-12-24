@@ -133,6 +133,8 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
         val pendingModel: OpenCodeModelRef? = null,
         /** The route locked in when the call starts: its engine and provider are what the call runs on. */
         val activeRoute: VoiceRoute = VoiceRoute.PhoneKey(VoiceEngine.gptLive),
+        /** The call runs on the paired computer's Jarvis plugin instead of a cloud engine. */
+        val jarvis: Boolean = false,
         /** Whether [supportServer] supports `POST /api/experimental/voice/session`. */
         val serverVoiceSupport: ServerVoiceSupport = ServerVoiceSupport.unknown,
         /**
@@ -843,6 +845,7 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
     private fun reduceCall(state: State, action: Action): Reduced<State, Action> {
         val voiceCall = dependency(VoiceCallClient)
         val haptics = dependency(HapticsClient)
+        val jarvisController = if (state.jarvis) dependency(ai.opencode.feature.voice.jarvis.JarvisCallController) else null
         return when (action) {
             Action.StartIfNeeded -> {
                 if (!state.awaitsFirstStart) Reduced(state) else Reduced(state, Effect.send(Action.Start))
@@ -1112,7 +1115,14 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
             Action.MuteTapped -> {
                 val muted = !state.isMuted
                 dependency(VoiceCallSounds).voice(VoiceCallHaptic.forMute(isMuted = muted))
-                Reduced(state.copy(isMuted = muted), Effect.run { voiceCall.setMuted(muted) })
+                Reduced(
+                    state.copy(isMuted = muted),
+                    if (jarvisController != null) {
+                        Effect.run<VoiceFeature.Action> { jarvisController.setMuted(muted) }
+                    } else {
+                        Effect.run<VoiceFeature.Action> { voiceCall.setMuted(muted) }
+                    },
+                )
             }
 
             Action.EndPressed -> {
@@ -1136,7 +1146,12 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
                 if (state.phase.isTerminal) return Reduced(state)
                 dependency(VoiceCallSounds).voice(VoiceCallHaptic.ended)
                 val finished = finish(state, State.Phase.Ended)
-                Reduced(finished.state, Effect.merge(finished.effect, Effect.run { voiceCall.end() }))
+                val teardown: Effect<VoiceFeature.Action> = if (jarvisController != null) {
+                    Effect.run<VoiceFeature.Action> { jarvisController.stop("ended") }
+                } else {
+                    Effect.run<VoiceFeature.Action> { voiceCall.end() }
+                }
+                Reduced(finished.state, Effect.merge(finished.effect, teardown))
             }
 
             is Action.CallCommand -> {
@@ -1190,6 +1205,8 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
                 // A page opened or closed while connecting is news to the model.
                 val page: Effect<Action> = if (next.startedViewing == next.viewing) Effect.none() else instructViewing(next)
                 next = next.copy(startedViewing = next.viewing)
+                // Jarvis runs on the paired computer; its session/instructions are not the realtime engine's.
+                if (next.jarvis) return Reduced(next)
                 val isAtEar = next.isAtEar
                 val reroute: Effect<Action> = Effect.run { voiceCall.setAtEar(isAtEar) }
                 // Moved while connecting: the model was configured for the old target.
