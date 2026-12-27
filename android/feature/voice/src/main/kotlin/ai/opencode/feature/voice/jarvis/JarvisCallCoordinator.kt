@@ -303,7 +303,14 @@ class JarvisCallCoordinator(
 
     private fun handlePluginEvent(event: OpenCodeServerEvent.PluginRpc) {
         when (event.type) {
-            "rpc.jarvis.turnOff" -> {
+            "rpc.jarvis.stop" -> {
+      val sid = event.data.str("sessionID")
+      if (sid.isNullOrEmpty() || sid == sessionID) {
+        AppLog.voice.notice { "Jarvis stop tool" }
+        if (!ended) handleLocalStop()
+      }
+    }
+    "rpc.jarvis.turnOff" -> {
                 val sid = event.data.str("sessionID")
                 if (sid.isNullOrEmpty() || sid == sessionID) remoteClose("turnOff")
             }
