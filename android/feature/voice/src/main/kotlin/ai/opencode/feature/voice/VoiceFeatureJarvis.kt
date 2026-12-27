@@ -81,7 +81,7 @@ internal fun VoiceFeature.startJarvisCall(state: VoiceFeature.State): Reduced<Vo
         JarvisWakeControl.setCallActive(true)
         try {
             coroutineScope {
-                val call = JarvisCallCoordinator(server, directory, sessionID, app.cacheDir, this, levels)
+                val call = JarvisCallCoordinator(server, directory, sessionID, app.cacheDir, app, this, levels)
                 coordinator = call
                 controller.attach(call)
                 val closing = CompletableDeferred<Unit>()

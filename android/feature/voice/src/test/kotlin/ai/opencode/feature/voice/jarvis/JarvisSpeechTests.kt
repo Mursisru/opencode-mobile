@@ -52,6 +52,30 @@ class JarvisSpeechTests {
     }
 
     @Test
+    fun speechPartsKeepsShortEnglishPhrasesInEnglish() {
+        val hello = JarvisSpeech.speechParts("Hello!")
+        assertEquals(listOf("en"), hello.map { it.lang })
+        assertEquals("Hello!", hello[0].text)
+        val thanks = JarvisSpeech.speechParts("Thank you.")
+        assertEquals(listOf("en"), thanks.map { it.lang })
+        assertEquals("Thank you.", thanks[0].text)
+        val ok = JarvisSpeech.speechParts("ID проверки — OK.")
+        assertEquals(1, ok.size)
+        assertEquals("ru", ok[0].lang)
+        assertTrue(ok[0].text.contains("окей"))
+        val terms = JarvisSpeech.speechParts("Открой GitHub и скажи M4.")
+        assertEquals(1, terms.size)
+        assertEquals("ru", terms[0].lang)
+        assertTrue(terms[0].text.contains("гитхаб"))
+        val mixed = JarvisSpeech.speechParts("Привет! Hello! Пока!")
+        assertEquals(listOf("ru", "en", "ru"), mixed.map { it.lang })
+        val whole = JarvisSpeech.speechParts(
+            "ID проверки — OK.\n\nHello! This is Jarvis, checking the English voice. The API returns JSON over HTTPS.",
+        )
+        assertEquals(listOf("ru", "en"), whole.map { it.lang })
+    }
+
+    @Test
     fun speechPartsExpandsNumbers() {
         val parts = JarvisSpeech.speechParts("Осталось 25 минут и 3 задачи.")
         assertEquals(1, parts.size)

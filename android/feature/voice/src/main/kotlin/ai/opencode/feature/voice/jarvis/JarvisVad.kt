@@ -3,6 +3,7 @@ package ai.opencode.feature.voice.jarvis
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -57,14 +58,14 @@ class JarvisVad(
     }
 
     /** Feeds one chunk of mono PCM16 samples (only the first [count] are read). */
-    fun feed(samples: ShortArray, count: Int): List<Event> {
+    fun feed(samples: ShortArray, count: Int, assistantLevel: Float = 0f): List<Event> {
         if (count <= 0 || mode == Mode.off) return emptyList()
         val chunk = samples.copyOf(count)
         val level = rms(chunk)
         val events = ArrayList<Event>(1)
         when (mode) {
             Mode.listening -> feedListening(chunk, level, events)
-            Mode.speaking -> feedSpeaking(level, events)
+            Mode.speaking -> feedSpeaking(level, events, assistantLevel)
             else -> {}
         }
         return events
@@ -122,9 +123,16 @@ class JarvisVad(
         }
     }
 
-    private fun feedSpeaking(level: Double, events: MutableList<Event>) {
+    private fun feedSpeaking(level: Double, events: MutableList<Event>, assistantLevel: Float) {
         if (bargeLatched) return
-        val threshold = maxOf(1400.0, noiseFloor * 4.0 + 400.0).coerceAtMost(8000.0)
+        // Self-echo guard: while the assistant speaks, the phone's speaker leaks into the mic.
+        // Raise the barge-in threshold above the expected echo of the current playback level
+        // (reverse of VoiceAudioLevels' normalized level scale), so only a real nearby voice
+        // interrupts; hardware/noise-suppressor AEC handles the rest.
+        val echoRms = if (assistantLevel > 0.02f) {
+            32767.0 * 10.0.pow((assistantLevel.toDouble() * 36.0 - 48.0) / 20.0)
+        } else 0.0
+        val threshold = maxOf(1400.0, noiseFloor * 4.0 + 400.0, echoRms * 0.95 + 350.0).coerceAtMost(24000.0)
         if (level > threshold) loudMs += chunkMs else loudMs = maxOf(0, loudMs - chunkMs)
         if (loudMs >= bargeInMs) {
             loudMs = 0

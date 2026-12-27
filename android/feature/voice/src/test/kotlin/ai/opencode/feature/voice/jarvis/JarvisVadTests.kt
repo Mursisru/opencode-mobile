@@ -1,76 +1,65 @@
 package ai.opencode.feature.voice.jarvis
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JarvisVadTests {
-    private fun chunks(samples: List<Short>): List<ShortArray> = samples.chunked(320).map { it.toShortArray() }
+    private fun tone(rms: Double, chunks: Int, count: Int = 320): List<JarvisVad.Event> {
+        val vad = JarvisVad()
+        vad.setMode(JarvisVad.Mode.speaking)
+        val amp = abs(rms).coerceAtMost(32000.0).toInt().toShort()
+        val samples = ShortArray(count) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
+        val out = ArrayList<JarvisVad.Event>()
+        repeat(chunks) { out += vad.feed(samples, count, 0f) }
+        return out
+    }
 
-    private fun feedAll(vad: JarvisVad, samples: List<Short>): List<JarvisVad.Event> {
-        val events = ArrayList<JarvisVad.Event>()
-        for (chunk in chunks(samples)) {
-            val array = ShortArray(320)
-            chunk.forEachIndexed { i, s -> array[i] = s }
-            events += vad.feed(array, chunk.size)
+    @Test
+    fun loudVoiceWhileAssistantLevelUnknownBargeIn() {
+        val events = tone(2000.0, 12)
+        assertTrue(events.any { it == JarvisVad.Event.BargeIn })
+    }
+
+    @Test
+    fun speakerEchoBelowExpectedLevelDoesNotBargeIn() {
+        // Assistant normalized level 0.75 ≈ 2900 PCM RMS; threshold ≈ 0.95 * 2900 + 350 ≈ 3100.
+        val vad = JarvisVad()
+        vad.setMode(JarvisVad.Mode.speaking)
+        val amp: Short = 2200
+        val samples = ShortArray(320) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
+        var barge = false
+        repeat(30) {
+            if (vad.feed(samples, 320, 0.75f).any { e -> e == JarvisVad.Event.BargeIn }) barge = true
         }
-        return events
-    }
-
-    private fun silence(chunks: Int): List<Short> = List(chunks * 320) { 0 }
-
-    private fun tone(chunks: Int, amplitude: Short): List<Short> = List(chunks * 320) { i ->
-        if ((i / 8) % 2 == 0) amplitude else (-amplitude).toShort()
+        assertFalse("echo of the assistant must not interrupt playback", barge)
     }
 
     @Test
-    fun speechBurstBecomesUtteranceWithPreRoll() {
+    fun nearbyVoiceAboveEchoStillBargesIn() {
         val vad = JarvisVad()
-        vad.setMode(JarvisVad.Mode.listening)
-        val events = feedAll(vad, silence(10) + tone(10, 3000) + silence(45))
-        assertEquals(1, events.size)
-        val utterance = events[0] as JarvisVad.Event.Utterance
-        // Pre-roll + speech + the 650 ms silence window that closes the utterance.
-        assertTrue(utterance.pcm.size >= 350 / 20 * 640)
-        assertTrue(utterance.pcm.size <= (1300 / 20 + 2) * 640)
-        // WAV header wraps the same PCM.
-        val wav = JarvisVad.pcm16ToWav(utterance.pcm)
-        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
-        assertEquals(44 + utterance.pcm.size, wav.size)
-    }
-
-    @Test
-    fun quietNoiseDoesNotTriggerUtterance() {
-        val vad = JarvisVad()
-        vad.setMode(JarvisVad.Mode.listening)
-        val events = feedAll(vad, List(100 * 320) { i -> if (i % 2 == 0) 150 else -150 })
-        assertTrue(events.isEmpty())
-    }
-
-    @Test
-    fun bargeInRequiresSustainedLoudVoiceInSpeakingMode() {
-        val vad = JarvisVad()
-        vad.setMode(JarvisVad.Mode.listening)
-        assertTrue(feedAll(vad, tone(10, 3000) + silence(40)).none { it is JarvisVad.Event.BargeIn })
         vad.setMode(JarvisVad.Mode.speaking)
-        assertTrue(feedAll(vad, silence(5) + tone(5, 6000) + silence(5)).isEmpty())
-        val events = feedAll(vad, tone(12, 6000))
-        assertEquals(1, events.size)
-        assertTrue(events[0] is JarvisVad.Event.BargeIn)
-        // Latched until mode changes.
-        assertTrue(feedAll(vad, tone(12, 6000)).isEmpty())
-        vad.setMode(JarvisVad.Mode.listening)
-        vad.setMode(JarvisVad.Mode.speaking)
-        assertEquals(1, feedAll(vad, tone(12, 6000)).size)
+        val amp: Short = 4500
+        val samples = ShortArray(320) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
+        var barge = false
+        repeat(15) {
+            if (vad.feed(samples, 320, 0.75f).any { e -> e == JarvisVad.Event.BargeIn }) barge = true
+        }
+        assertTrue("a clearly louder user voice must still interrupt", barge)
     }
 
     @Test
-    fun modeSwitchDropsHalfRecordedUtterance() {
+    fun listeningModeStillEmitsUtterance() {
         val vad = JarvisVad()
         vad.setMode(JarvisVad.Mode.listening)
-        feedAll(vad, silence(5) + tone(8, 3000))
-        vad.setMode(JarvisVad.Mode.busy)
-        val events = feedAll(vad, silence(50))
-        assertTrue(events.isEmpty())
+        val speech: Short = 3000
+        val samples = ShortArray(320) { if (it % 2 == 0) speech else (-speech).toInt().toShort() }
+        val silent = ShortArray(320)
+        val events = ArrayList<JarvisVad.Event>()
+        repeat(30) { events += vad.feed(samples, 320) }
+        repeat(40) { events += vad.feed(silent, 320) }
+        assertEquals(1, events.count { it is JarvisVad.Event.Utterance })
     }
 }

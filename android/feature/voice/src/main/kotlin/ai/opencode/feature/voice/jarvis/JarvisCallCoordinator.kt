@@ -13,16 +13,23 @@ import ai.opencode.server.live.jarvisServerEvents
 import ai.opencode.server.live.jarvisSpeak
 import ai.opencode.server.live.jarvisTranscribe
 import ai.opencode.server.live.jarvisVoiceState
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.NoiseSuppressor
 import android.util.Base64
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,9 +72,12 @@ class JarvisCallCoordinator(
     private val directory: String?,
     private val sessionID: String,
     private val cacheDir: File,
+    private val context: Context,
     private val scope: CoroutineScope,
     private val levels: VoiceAudioLevels,
 ) {
+    private var savedAudioMode: Int? = null
+    private var savedSpeakerphone: Boolean? = null
     enum class Phase { connecting, greeting, listening, transcribing, thinking, speaking, answering, error, ended }
 
     data class UiState(
@@ -103,13 +113,19 @@ class JarvisCallCoordinator(
     private var eventsJob: Job? = null
     private var captureJob: Job? = null
     private var speakJob: Job? = null
+    private val synthJobs = ArrayList<Job>()
+    private var speakLoopSeq = 0
     private var turnJob: Job? = null
     @Volatile private var captureMode = JarvisVad.Mode.off
     @Volatile private var currentRecord: AudioRecord? = null
     private var currentPlayer: MediaPlayer? = null
     private var playerSeq = 0
 
-    private val phraseQueue = ArrayDeque<JarvisPhrase>()
+    private val speechQueue = ArrayDeque<SpeechWork>()
+    private val pendingSynth = ArrayDeque<SynthTask>()
+    private val synthCache = object : LinkedHashMap<String, ByteArray>(SYNTH_CACHE_LIMIT, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > SYNTH_CACHE_LIMIT
+    }
     private val parts = HashMap<String, PartState>()
     private val vad = JarvisVad()
 
@@ -117,6 +133,13 @@ class JarvisCallCoordinator(
         val buffer = JarvisSpeech.PhraseBuffer()
         var text: String = ""
     }
+
+    private class SpeechWork(val phrase: JarvisPhrase) {
+        val segments: List<JarvisSpeechSegment> = JarvisSpeech.speechParts(phrase.raw)
+        val audio: List<CompletableDeferred<ByteArray?>> = List(segments.size) { CompletableDeferred() }
+    }
+
+    private class SynthTask(val work: SpeechWork, val index: Int, val key: String, val segment: JarvisSpeechSegment)
 
     private class PendingQuestion(val id: String, val labels: List<String>)
 
@@ -133,6 +156,7 @@ class JarvisCallCoordinator(
 
     private suspend fun startInternal() {
         try {
+            enterCallAudio()
             levels.reset()
             levels.isMuted = false
             _ui.update { it.copy(phase = Phase.connecting) }
@@ -191,10 +215,10 @@ class JarvisCallCoordinator(
     fun end(reason: String = "user") {
         if (ended) return
         ended = true
+        exitCallAudio()
         captureMode = JarvisVad.Mode.off
-        phraseQueue.clear()
+        clearSpeechPipeline()
         eventsJob?.cancel(); eventsJob = null
-        speakJob?.cancel(); speakJob = null
         turnJob?.cancel(); turnJob = null
         captureJob?.cancel(); captureJob = null
         currentRecord?.let { runCatching { it.stop() } }
@@ -213,6 +237,39 @@ class JarvisCallCoordinator(
             runCatching { jarvisVoiceState(server, directory, false, sessionID) }
         }
         AppLog.voice.notice { "Jarvis call ended reason=$reason" }
+    }
+
+    // Same audio route as the native voice call: voice-communication mode on the loudspeaker
+    // (unless a headset is connected), so the platform echo canceller can cancel our own TTS
+    // from the microphone instead of it being detected as a user barge-in.
+    private fun enterCallAudio() {
+        val manager = context.getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            if (savedAudioMode == null) savedAudioMode = manager.mode
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val external = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { device ->
+                device.type in EXTERNAL_OUTPUT_TYPES
+            }
+            if (!external) {
+                @Suppress("DEPRECATION")
+                savedSpeakerphone = manager.isSpeakerphoneOn
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = true
+            }
+        }
+    }
+
+    private fun exitCallAudio() {
+        val manager = context.getSystemService(AudioManager::class.java) ?: return
+        runCatching {
+            savedSpeakerphone?.let {
+                @Suppress("DEPRECATION")
+                manager.isSpeakerphoneOn = it
+            }
+            savedAudioMode?.let { manager.mode = it }
+        }
+        savedAudioMode = null
+        savedSpeakerphone = null
     }
 
     // --- Server events ---
@@ -316,7 +373,16 @@ class JarvisCallCoordinator(
                             if (tail.isNotEmpty()) emit(state.buffer.append(tail))
                         }
                         state.text.startsWith(full) -> {}
-                        else -> {}
+                        else -> {
+                            // Diverged stream (reconnect / dropped delta): emit the missing tail after
+                            // the shared prefix instead of silently dropping the rest of the reply.
+                            var common = 0
+                            val limit = minOf(state.text.length, full.length)
+                            while (common < limit && state.text[common] == full[common]) common++
+                            val tail = full.substring(common)
+                            state.text = full
+                            if (tail.isNotEmpty()) emit(state.buffer.append(tail))
+                        }
                     }
                 }
                 emit(state.buffer.flush())
@@ -361,26 +427,83 @@ class JarvisCallCoordinator(
 
     private fun enqueuePhrase(phrase: JarvisPhrase) {
         if (ended || phrase.display.isEmpty()) return
-        phraseQueue.addLast(phrase)
-        if (speakJob?.isActive != true) {
-            speakJob = scope.launch { speakLoop() }
+        val work = SpeechWork(phrase)
+        for ((index, segment) in work.segments.withIndex()) {
+            val key = synthKey(segment)
+            val cached = synthCache[key]
+            if (cached != null) {
+                work.audio[index].complete(cached)
+            } else {
+                pendingSynth.addLast(SynthTask(work, index, key, segment))
+            }
+        }
+        speechQueue.addLast(work)
+        pumpSynthesis()
+        if (speakJob?.isActive != true) launchSpeakLoop()
+    }
+
+    private fun launchSpeakLoop() {
+        val id = ++speakLoopSeq
+        speakJob = scope.launch { speakLoop(id) }
+    }
+
+    private fun synthKey(segment: JarvisSpeechSegment): String = "${segment.engine}|${segment.voice}|${segment.text}"
+
+    // Synthesizes ahead of playback in arrival order: while one phrase is playing, the next
+    // segments (including later English sentences after Piper startup) are already being made.
+    // Without this, each Piper sentence left a multi-second silence that invited accidental
+    // barge-in ("Повтори") and dropped the rest of the reply.
+    private fun pumpSynthesis() {
+        if (ended) return
+        synthJobs.removeAll { !it.isActive }
+        while (synthJobs.size < SYNTH_CONCURRENCY && pendingSynth.isNotEmpty()) {
+            synthJobs.add(
+                scope.launch {
+                    while (!ended) {
+                        val task = pendingSynth.removeFirstOrNull() ?: break
+                        val audio = try {
+                            synthesize(task.segment)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (audio != null && audio.isNotEmpty()) synthCache[task.key] = audio
+                        task.work.audio[task.index].complete(audio)
+                    }
+                },
+            )
         }
     }
 
-    private suspend fun speakLoop() {
+    private fun cancelSynth() {
+        for (job in synthJobs) job.cancel()
+        synthJobs.clear()
+    }
+
+    private fun clearSpeechPipeline() {
+        speakLoopSeq++
+        pendingSynth.clear()
+        speechQueue.clear()
+        cancelSynth()
+        speakJob?.cancel(); speakJob = null
+    }
+
+    private suspend fun speakLoop(id: Int) {
         var completed = false
         try {
             while (!ended) {
-                val phrase = phraseQueue.removeFirstOrNull() ?: break
+                val work = speechQueue.removeFirstOrNull() ?: break
+                val phrase = work.phrase
                 captureMode = JarvisVad.Mode.speaking
                 emitEvent(JarvisCallEvent.AssistantPhrase(phrase.display))
                 _ui.update { state ->
                     val previous = if (state.caption.isNotEmpty() && state.caption != phrase.display) state.caption else state.previousCaption
                     state.copy(phase = Phase.speaking, caption = phrase.display, previousCaption = previous)
                 }
-                for (segment in JarvisSpeech.speechParts(phrase.raw)) {
+                for (index in work.segments.indices) {
                     if (ended) break
-                    val audio = synthesize(segment) ?: continue
+                    val audio = work.audio[index].await() ?: continue
                     if (ended) break
                     playWav(audio)
                 }
@@ -390,9 +513,19 @@ class JarvisCallCoordinator(
             throw cancel
         } catch (error: Exception) {
             AppLog.voice.error { "Jarvis speak failed: ${error.javaClass.simpleName}" }
+            pendingSynth.clear()
+            speechQueue.clear()
+            cancelSynth()
             completed = true
         } finally {
-            if (completed && !ended && phraseQueue.isEmpty()) onSpeechDrained()
+            if (id == speakLoopSeq) {
+                if (!ended && completed && speechQueue.isNotEmpty()) {
+                    launchSpeakLoop()
+                } else {
+                    speakJob = null
+                    if (completed && !ended && speechQueue.isEmpty()) onSpeechDrained()
+                }
+            }
         }
     }
 
@@ -465,8 +598,7 @@ class JarvisCallCoordinator(
     }
 
     private fun stopAssistant(interrupt: Boolean) {
-        phraseQueue.clear()
-        speakJob?.cancel(); speakJob = null
+        clearSpeechPipeline()
         turnJob?.cancel(); turnJob = null
         stopPlayer()
         levels.clearAssistant()
@@ -496,7 +628,7 @@ class JarvisCallCoordinator(
                 file.writeBytes(bytes)
                 player.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
@@ -572,13 +704,14 @@ class JarvisCallCoordinator(
                     continue
                 }
                 var record: AudioRecord? = null
+                var effects: List<AudioEffect> = emptyList()
                 try {
                     val sampleRate = 16_000
                     val chunkFrames = 320 // 20 ms
                     val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                     val bufBytes = max(max(minBuf, 0), chunkFrames * 2 * 8)
                     record = AudioRecord.Builder()
-                        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                        .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                         .setAudioFormat(
                             AudioFormat.Builder()
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -590,9 +723,18 @@ class JarvisCallCoordinator(
                         .build()
                     currentRecord = record
                     if (record.state != AudioRecord.STATE_INITIALIZED) error("not initialized")
+                    val createdEffects = ArrayList<AudioEffect>()
+                    val audioSession = record.audioSessionId
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        AcousticEchoCanceler.create(audioSession)?.let { it.enabled = true; createdEffects += it }
+                    }
+                    if (NoiseSuppressor.isAvailable()) {
+                        NoiseSuppressor.create(audioSession)?.let { it.enabled = true; createdEffects += it }
+                    }
+                    effects = createdEffects
                     record.startRecording()
                     if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) error("not recording")
-                    AppLog.voice.notice { "Jarvis capture started sr=$sampleRate" }
+                    AppLog.voice.notice { "Jarvis capture started sr=$sampleRate aec=${effects.isNotEmpty()}" }
                     val samples = ShortArray(chunkFrames)
                     var appliedMode = JarvisVad.Mode.off
                     var levelChunks = 0
@@ -624,7 +766,8 @@ class JarvisCallCoordinator(
                             levelChunks++
                             if (levelChunks == 100) AppLog.voice.notice { "Jarvis capture peak=${levelPeak.toInt()}" }
                         }
-                        for (event in vad.feed(samples, read)) {
+                        val assistant = levels.snapshot().assistant
+                        for (event in vad.feed(samples, read, assistant)) {
                             when (event) {
                                 is JarvisVad.Event.Utterance -> {
                                     captureMode = JarvisVad.Mode.busy
@@ -642,6 +785,7 @@ class JarvisCallCoordinator(
                     delay(1200)
                 } finally {
                     vad.setMode(JarvisVad.Mode.off)
+                    for (effect in effects) runCatching { effect.release() }
                     runCatching { record?.stop() }
                     runCatching { record?.release() }
                     if (currentRecord === record) currentRecord = null
@@ -764,8 +908,7 @@ class JarvisCallCoordinator(
     }
 
     private fun stopSpeakingLocally() {
-        phraseQueue.clear()
-        speakJob?.cancel(); speakJob = null
+        clearSpeechPipeline()
         stopPlayer()
         parts.clear()
         executionEnded = false
@@ -803,6 +946,18 @@ class JarvisCallCoordinator(
     companion object {
         const val GREETING = "Джарвис на связи. Слушаю."
         const val STOP_REPLY = "Остановил."
+        private const val SYNTH_CACHE_LIMIT = 32
+        private const val SYNTH_CONCURRENCY = 3
+        private val EXTERNAL_OUTPUT_TYPES = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+        )
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

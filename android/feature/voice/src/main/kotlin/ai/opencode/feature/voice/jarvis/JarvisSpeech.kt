@@ -94,6 +94,43 @@ object JarvisSpeech {
     private val scriptRuns = Regex("""[A-Za-z]+(?:['’-][A-Za-z]+)*|[А-Яа-яЁё]+""")
     private val latinWords = Regex("[A-Za-z]+")
     private val whitespace = Regex("\\s+")
+    private val cyrillic = Regex("[\u0400-\u04FF]")
+    private val allCapsToken = Regex("^[A-Z]{2,}$")
+    private val possessive = Regex("['’]s$")
+
+    // Unambiguous English sentence words: a short Latin run containing one is an English phrase
+    // even with 1–2 words (greetings, articles, pronouns, auxiliaries), unlike inline terms such
+    // as API, GitHub, M4 or OK.
+    private val englishHints = setOf(
+        "the", "this", "that", "these", "those", "is", "are", "was", "were", "am", "be", "been",
+        "being", "i", "you", "he", "she", "we", "they", "me", "him", "her", "us", "them", "my",
+        "your", "his", "our", "their", "do", "does", "did", "have", "has", "had", "can", "could",
+        "should", "would", "will", "shall", "may", "might", "must", "what", "who", "whom", "whose",
+        "which", "where", "when", "why", "how", "hello", "hi", "hey", "goodbye", "bye", "thanks",
+        "thank", "please", "sorry", "welcome", "good", "great", "morning", "evening", "afternoon",
+        "night",
+    )
+
+    private fun baseLatinWord(token: String): String =
+        possessive.replace(token.lowercase(), "").replace("'", "").replace("’", "")
+
+    /**
+     * Whether a short Latin run (1–2 words) is an English phrase rather than a Russian inline
+     * term. [latinOnly] is true when the whole text has no Cyrillic at all (standalone English).
+     */
+    private fun looksEnglishPhrase(text: String, latinOnly: Boolean): Boolean {
+        val tokens = latinWords.findAll(text).map { it.value }.toList()
+        if (tokens.isEmpty()) return false
+        for (token in tokens) {
+            if (allCapsToken.matches(token)) continue // all-caps abbreviation (API, OK…)
+            if (baseLatinWord(token) in englishHints) return true
+        }
+        // Standalone abbreviations or single-letter+digit tokens (M4) stay Russian.
+        if (tokens.all { allCapsToken.matches(it) || it.length == 1 }) return false
+        if (!latinOnly) return false
+        if (tokens.size >= 2) return tokens.any { baseLatinWord(it) !in LATIN_WORDS }
+        return baseLatinWord(tokens[0]) !in LATIN_WORDS
+    }
 
     /**
      * Splits readable text into speech segments: Cyrillic runs go to Silero with numbers and
@@ -127,10 +164,11 @@ object JarvisSpeech {
             if (prev != null && prev.lang == run.lang) prev.text += run.text else merged += Run(run.lang, run.text)
         }
         val converted = ArrayList<Run>()
+        val latinOnly = !cyrillic.containsMatchIn(t)
         for (run in merged) {
             var lang = run.lang
             var runText = run.text
-            if (lang == "en" && latinWords.findAll(runText).count() < ENGLISH_MIN_WORDS) {
+            if (lang == "en" && latinWords.findAll(runText).count() < ENGLISH_MIN_WORDS && !looksEnglishPhrase(runText, latinOnly)) {
                 lang = "ru"
                 runText = transliterateLatinRu(runText)
             }
