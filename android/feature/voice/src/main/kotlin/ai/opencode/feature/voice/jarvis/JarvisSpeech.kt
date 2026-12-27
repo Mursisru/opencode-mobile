@@ -414,14 +414,20 @@ object JarvisSpeech {
         "стоп", "хватит", "остановись", "останови", "остановить", "замолчи", "замолкни", "помолчи",
         "молчи", "тихо", "тише", "прекрати", "перестань", "отмена", "отмени", "отменить",
         "прерви", "прервись", "отбой",
+        "stop", "halt", "cancel", "enough", "quiet", "silence", "freeze",
     )
-    private val stopIgnored = setOf("джарвис", "джарвиса", "джарвису", "пожалуйста")
-    private val stopFillers = setOf("ну", "а", "же", "уже", "прямо", "сейчас", "это", "все", "давай")
+    private val stopPhrases = setOf("shut up", "be quiet", "stop talking", "stop speaking")
+    private val stopIgnored = setOf("джарвис", "джарвиса", "джарвису", "пожалуйста", "jarvis")
+    private val stopFillers = setOf(
+        "ну", "а", "же", "уже", "прямо", "сейчас", "это", "все", "давай",
+        "please", "now", "it", "that", "just", "be", "talking", "speaking",
+    )
     private val hangupPhrases = setOf(
         "выключись", "отключись",
         "выключи джарвиса", "отключи джарвиса", "выключи голосового помощника", "отключи голосового помощника",
         "заверши звонок", "закончи звонок", "положи трубку", "заверши сеанс", "закончи сеанс",
         "конец связи", "пока джарвис", "до свидания джарвис",
+        "hang up", "end call", "end the call", "disconnect", "goodbye jarvis", "bye jarvis",
     )
 
     private fun normalizedWords(text: String): List<String> {
@@ -434,6 +440,7 @@ object JarvisSpeech {
     fun isStopPhrase(text: String): Boolean {
         val words = normalizedWords(text).filter { it !in stopIgnored }
         if (words.isEmpty() || words.size > 3) return false
+        if (words.joinToString(" ") in stopPhrases) return true
         val core = words.filter { it !in stopFillers }
         if (core.isEmpty() || core.size > 2) return false
         return core.all { it in stopCore } && core.any { it in stopCore }

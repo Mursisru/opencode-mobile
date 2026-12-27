@@ -95,9 +95,17 @@ class JarvisSpeechTests {
         assertTrue(JarvisSpeech.isStopPhrase("замолчи"))
         assertTrue(JarvisSpeech.isStopPhrase("отмена"))
         assertTrue(JarvisSpeech.isStopPhrase("ну всё, хватит"))
+        assertTrue(JarvisSpeech.isStopPhrase("Джарвис, Stop."))
+        assertTrue(JarvisSpeech.isStopPhrase("Jarvis, stop!"))
+        assertTrue(JarvisSpeech.isStopPhrase("Stop it please"))
+        assertTrue(JarvisSpeech.isStopPhrase("Please stop talking"))
+        assertTrue(JarvisSpeech.isStopPhrase("Be quiet"))
+        assertTrue(JarvisSpeech.isStopPhrase("Shut up"))
+        assertTrue(JarvisSpeech.isStopPhrase("Quiet"))
         assertFalse(JarvisSpeech.isStopPhrase("Остановись на этом подробнее и объясни"))
         assertFalse(JarvisSpeech.isStopPhrase("Как остановить сервер?"))
         assertFalse(JarvisSpeech.isStopPhrase("Стоп-кран в поезде"))
+        assertFalse(JarvisSpeech.isStopPhrase("Stop the music"))
     }
 
     @Test
