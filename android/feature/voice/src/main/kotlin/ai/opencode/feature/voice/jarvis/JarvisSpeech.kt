@@ -73,7 +73,14 @@ object JarvisSpeech {
     private val heading = Regex("(?m)^\\s{0,3}#{1,6}\\s+")
     private val bullet = Regex("(?m)^\\s*[-*+]\\s+")
     private val emphasis = Regex("[*_~]{1,3}")
-    private val url = Regex("https?://\\S+")
+    private val url = Regex("(?i)(?:https?://|ftp://|www\\.)\\S+")
+    private val bareDomain = Regex("(?i)\\b(?:[a-z0-9-]+\\.)+(?:com|ru|org|net|io|dev|ai|app|gov|edu|co|me|info|xyz)(?:/\\S*)?\\b")
+    private val email = Regex("\\b[\\w.+-]+@[\\w-]+\\.[\\w.-]+\\b")
+    private val uuid = Regex("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b")
+    private val hexToken = Regex("\\b(?=[0-9a-fA-F]{7,}\\b)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]+\\b")
+    private val mixedId = Regex("\\b(?=[A-Za-z0-9_-]{12,}\\b)(?=[A-Za-z0-9_-]*\\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\\b")
+    private val longToken = Regex("[A-Za-z0-9+/]{32,}={0,2}")
+    private val longDigits = Regex("\\b\\d{16,}\\b")
     private val spaces = Regex("\\s+")
 
     /** Readable plain text for captions and speech (markdown, code and URLs are not voiced). */
@@ -83,11 +90,19 @@ object JarvisSpeech {
         t = inlineCode.replace(t, "$1")
         t = image.replace(t, " ")
         t = link.replace(t, "$1")
+        t = url.replace(t, " ")
+        t = bareDomain.replace(t, " ")
+        t = email.replace(t, " ")
+        // Voice-mode safety net: never read long hashes/IDs even if the model ignored the prompt.
+        t = uuid.replace(t, " ")
+        t = hexToken.replace(t, " ")
+        t = mixedId.replace(t, " ")
+        t = longToken.replace(t, " ")
+        t = longDigits.replace(t, " ")
         t = heading.replace(t, "")
         t = bullet.replace(t, "")
         t = emphasis.replace(t, "")
         t = t.replace('|', ' ')
-        t = url.replace(t, " ")
         return t.replace(spaces, " ").trim()
     }
 

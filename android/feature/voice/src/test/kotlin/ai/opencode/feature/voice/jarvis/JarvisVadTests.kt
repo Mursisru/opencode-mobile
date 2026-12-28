@@ -67,4 +67,19 @@ class JarvisVadTests {
         repeat(40) { events += vad.feed(silent, 320) }
         assertEquals(1, events.count { it is JarvisVad.Event.Utterance })
     }
+
+    @Test
+    fun listeningHonorsConfiguredSilenceMs() {
+        val vad = JarvisVad(silenceMs = 3000)
+        vad.setMode(JarvisVad.Mode.listening)
+        val speech: Short = 3000
+        val samples = ShortArray(320) { if (it % 2 == 0) speech else (-speech).toInt().toShort() }
+        val silent = ShortArray(320)
+        val events = ArrayList<JarvisVad.Event>()
+        repeat(30) { events += vad.feed(samples, 320) }
+        repeat(149) { events += vad.feed(silent, 320) } // 2980 ms: still waiting
+        assertEquals(0, events.count { it is JarvisVad.Event.Utterance })
+        events += vad.feed(silent, 320) // 3000 ms: now emits
+        assertEquals(1, events.count { it is JarvisVad.Event.Utterance })
+    }
 }

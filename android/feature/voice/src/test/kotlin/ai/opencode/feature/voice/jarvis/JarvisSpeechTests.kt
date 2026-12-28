@@ -43,6 +43,17 @@ class JarvisSpeechTests {
     }
 
     @Test
+    fun stripMarkdownDropsHashesAndLinks() {
+        val text = "Коммит abcdef0123456789abcdef0123456789 готов, ссылка https://example.com/x и www.example.org, короткий 5d13125."
+        val clean = JarvisSpeech.stripMarkdown(text)
+        assertFalse(clean.contains("abcdef"))
+        assertFalse(clean.contains("example"))
+        assertFalse(clean.contains("5d13125"))
+        assertTrue(clean.contains("Коммит"))
+        assertTrue(clean.contains("готов"))
+    }
+
+    @Test
     fun speechPartsRoutesRussianToSileroAndLongEnglishToPiper() {
         val parts = JarvisSpeech.speechParts("Привет, Jarvis, как дела? This is a longer English sentence for you.")
         assertTrue(parts.any { it.lang == "ru" && it.engine == "silero" && it.voice == "eugene" })
