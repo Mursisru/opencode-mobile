@@ -22,6 +22,12 @@ data class JarvisSpeakResult(val audioBase64: String = "", val mime: String = ""
 data class JarvisTranscribeResult(val text: String = "", val ms: Long = 0, val provider: String = "")
 
 @Serializable
+data class JarvisGroqKeyStatusResult(val configured: Boolean = false)
+
+@Serializable
+data class JarvisGroqKeyResult(val ok: Boolean = false, val configured: Boolean = false)
+
+@Serializable
 data class JarvisOkResult(val ok: Boolean = false)
 
 @Serializable
@@ -51,10 +57,29 @@ private data class JarvisTranscribeInput(
     val mime: String = "audio/wav",
     val language: String = "ru",
     val engine: String = "auto",
+    val groqModel: String = "whisper-large-v3-turbo",
 )
 
 @Serializable
 private data class JarvisTranscribePayload(val output: JarvisTranscribeResult? = null)
+
+@Serializable
+private class JarvisEmptyInput
+
+@Serializable
+private data class JarvisEmptyBody(val input: JarvisEmptyInput = JarvisEmptyInput())
+
+@Serializable
+private data class JarvisGroqKeyStatusPayload(val output: JarvisGroqKeyStatusResult? = null)
+
+@Serializable
+private data class JarvisGroqKeySetBody(val input: JarvisGroqKeySetInput)
+
+@Serializable
+private data class JarvisGroqKeySetInput(val key: String)
+
+@Serializable
+private data class JarvisGroqKeyPayload(val output: JarvisGroqKeyResult? = null)
 
 @Serializable
 private data class JarvisAskBody(val input: JarvisAskInput)
@@ -159,16 +184,54 @@ suspend fun jarvisTranscribe(
     mime: String = "audio/wav",
     language: String = "ru",
     engine: String = "auto",
+    groqModel: String = "whisper-large-v3-turbo",
 ): JarvisTranscribeResult {
     val payload = request<JarvisTranscribePayload>(
         "/api/rpc/jarvis/transcribe",
         query = locationQuery(directory),
         method = "POST",
-        body = encodedBody(JarvisTranscribeBody(JarvisTranscribeInput(audioBase64, mime, language, engine))),
+        body = encodedBody(JarvisTranscribeBody(JarvisTranscribeInput(audioBase64, mime, language, engine, groqModel))),
         timeout = 120.seconds,
         server = server,
     )
     return payload.output ?: JarvisTranscribeResult()
+}
+
+/** Reads whether the paired computer has a Groq API key saved (Windows DPAPI, shared with the phone). */
+suspend fun jarvisGroqKeyStatus(server: OpenCodeServer, directory: String?): JarvisGroqKeyStatusResult {
+    val payload = request<JarvisGroqKeyStatusPayload>(
+        "/api/rpc/jarvis/groqKeyStatus",
+        query = locationQuery(directory),
+        method = "POST",
+        body = encodedBody(JarvisEmptyBody()),
+        timeout = 15.seconds,
+        server = server,
+    )
+    return payload.output ?: JarvisGroqKeyStatusResult()
+}
+
+suspend fun jarvisGroqKeySet(server: OpenCodeServer, directory: String?, key: String): JarvisGroqKeyResult {
+    val payload = request<JarvisGroqKeyPayload>(
+        "/api/rpc/jarvis/groqKeySet",
+        query = locationQuery(directory),
+        method = "POST",
+        body = encodedBody(JarvisGroqKeySetBody(JarvisGroqKeySetInput(key))),
+        timeout = 20.seconds,
+        server = server,
+    )
+    return payload.output ?: JarvisGroqKeyResult()
+}
+
+suspend fun jarvisGroqKeyClear(server: OpenCodeServer, directory: String?): JarvisGroqKeyResult {
+    val payload = request<JarvisGroqKeyPayload>(
+        "/api/rpc/jarvis/groqKeyClear",
+        query = locationQuery(directory),
+        method = "POST",
+        body = encodedBody(JarvisEmptyBody()),
+        timeout = 15.seconds,
+        server = server,
+    )
+    return payload.output ?: JarvisGroqKeyResult()
 }
 
 suspend fun jarvisAsk(

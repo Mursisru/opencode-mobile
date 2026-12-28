@@ -7,47 +7,52 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JarvisVadTests {
-    private fun tone(rms: Double, chunks: Int, count: Int = 320): List<JarvisVad.Event> {
-        val vad = JarvisVad()
-        vad.setMode(JarvisVad.Mode.speaking)
+    private fun samples(rms: Double, count: Int = 320): ShortArray {
         val amp = abs(rms).coerceAtMost(32000.0).toInt().toShort()
-        val samples = ShortArray(count) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
+        return ShortArray(count) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
+    }
+
+    private fun candidateEvents(vad: JarvisVad, rms: Double, chunks: Int, assistantLevel: Float = 0f): List<JarvisVad.Event> {
+        val samples = samples(rms)
         val out = ArrayList<JarvisVad.Event>()
-        repeat(chunks) { out += vad.feed(samples, count, 0f) }
+        repeat(chunks) { out += vad.feed(samples, samples.size, assistantLevel) }
         return out
     }
 
     @Test
-    fun loudVoiceWhileAssistantLevelUnknownBargeIn() {
-        val events = tone(2000.0, 12)
-        assertTrue(events.any { it == JarvisVad.Event.BargeIn })
+    fun speakingModeCollectsVoiceAndEmitsUtteranceOnlyAfterSilence() {
+        val vad = JarvisVad()
+        vad.setMode(JarvisVad.Mode.speaking)
+        val loud = candidateEvents(vad, 2000.0, 20)
+        assertTrue("a loud nearby voice is recorded, not acted on immediately", loud.isEmpty())
+        val silence = ShortArray(320)
+        val events = ArrayList<JarvisVad.Event>()
+        repeat(30) { events += vad.feed(silence, silence.size, 0f) }
+        assertEquals(1, events.count { it is JarvisVad.Event.Utterance })
     }
 
     @Test
-    fun speakerEchoBelowExpectedLevelDoesNotBargeIn() {
+    fun speakerEchoBelowExpectedLevelProducesNoCandidate() {
         // Assistant normalized level 0.75 ≈ 2900 PCM RMS; threshold ≈ 0.95 * 2900 + 350 ≈ 3100.
         val vad = JarvisVad()
         vad.setMode(JarvisVad.Mode.speaking)
-        val amp: Short = 2200
-        val samples = ShortArray(320) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
-        var barge = false
-        repeat(30) {
-            if (vad.feed(samples, 320, 0.75f).any { e -> e == JarvisVad.Event.BargeIn }) barge = true
-        }
-        assertFalse("echo of the assistant must not interrupt playback", barge)
+        val echo = candidateEvents(vad, 2200.0, 30, assistantLevel = 0.75f)
+        val silence = ShortArray(320)
+        val after = ArrayList<JarvisVad.Event>()
+        repeat(30) { after += vad.feed(silence, silence.size, 0f) }
+        assertFalse("echo of the assistant must not become a voice command", (echo + after).any { it is JarvisVad.Event.Utterance })
     }
 
     @Test
-    fun nearbyVoiceAboveEchoStillBargesIn() {
+    fun nearbyVoiceAboveEchoBecomesCandidateUtterance() {
         val vad = JarvisVad()
         vad.setMode(JarvisVad.Mode.speaking)
-        val amp: Short = 4500
-        val samples = ShortArray(320) { if (it % 2 == 0) amp else (-amp).toInt().toShort() }
-        var barge = false
-        repeat(15) {
-            if (vad.feed(samples, 320, 0.75f).any { e -> e == JarvisVad.Event.BargeIn }) barge = true
-        }
-        assertTrue("a clearly louder user voice must still interrupt", barge)
+        val loud = candidateEvents(vad, 4500.0, 20, assistantLevel = 0.75f)
+        assertTrue(loud.isEmpty())
+        val silence = ShortArray(320)
+        val events = ArrayList<JarvisVad.Event>()
+        repeat(30) { events += vad.feed(silence, silence.size, 0f) }
+        assertTrue(events.any { it is JarvisVad.Event.Utterance })
     }
 
     @Test

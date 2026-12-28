@@ -136,7 +136,7 @@ object JarvisSpeech {
      * Splits readable text into speech segments: Cyrillic runs go to Silero with numbers and
      * short Latin insertions spoken in Russian; long Latin runs (3+ words) go to Piper English.
      */
-    fun speechParts(text: String): List<JarvisSpeechSegment> {
+    fun speechParts(text: String, sileroVoice: String = "eugene"): List<JarvisSpeechSegment> {
         val t = stripMarkdown(text)
         if (t.isEmpty()) return emptyList()
         data class Run(var lang: String, var text: String)
@@ -180,7 +180,7 @@ object JarvisSpeech {
             val clean = whitespace.replace(group.text, " ").trim()
             if (clean.isEmpty()) continue
             if (group.lang == "ru") {
-                out += JarvisSpeechSegment("ru", "silero", "eugene", normalizeNumbersRu(clean))
+                out += JarvisSpeechSegment("ru", "silero", sileroVoice, normalizeNumbersRu(clean))
             } else {
                 out += JarvisSpeechSegment("en", "piper", "ryan", clean)
             }
@@ -426,9 +426,17 @@ object JarvisSpeech {
         "выключись", "отключись",
         "выключи джарвиса", "отключи джарвиса", "выключи голосового помощника", "отключи голосового помощника",
         "заверши звонок", "закончи звонок", "положи трубку", "заверши сеанс", "закончи сеанс",
+        "заверши разговор", "закончи разговор", "заверши чат", "закончи чат",
+        "заверши беседу", "заверши диалог", "заверши сессию", "завершись", "завершайся",
+        "закончись", "заверши", "закончи",
         "конец связи", "пока джарвис", "до свидания джарвис",
-        "hang up", "end call", "end the call", "disconnect", "goodbye jarvis", "bye jarvis",
+        "hang up", "end call", "end the call", "end conversation", "end the conversation",
+        "end chat", "end the chat", "disconnect", "goodbye jarvis", "bye jarvis",
     )
+    private val hangupSelfOnly = setOf(
+        "завершись", "завершайся", "закончись", "выключись", "отключись", "заверши", "закончи",
+    )
+    private val hangupFillers = setOf("джарвис", "jarvis", "пожалуйста", "ну", "всё", "все", "давай", "сейчас")
 
     private fun normalizedWords(text: String): List<String> {
         val lowered = text.lowercase().replace('ё', 'е')
@@ -446,7 +454,7 @@ object JarvisSpeech {
         return core.all { it in stopCore } && core.any { it in stopCore }
     }
 
-    /** Whether the utterance asks to end the call ("выключи Джарвиса", "заверши звонок", ...). */
+    /** Whether the utterance asks to end the call ("заверши разговор", "выключи Джарвиса", ...). */
     fun isHangupPhrase(text: String): Boolean {
         val words = normalizedWords(text)
         if (words.isEmpty()) return false
@@ -460,13 +468,18 @@ object JarvisSpeech {
         }
         val hasOff = set.any {
             it.startsWith("выключ") || it.startsWith("отключ") || it.startsWith("заверш") ||
-                it.startsWith("законч") || it.startsWith("полож")
+                it.startsWith("законч") || it.startsWith("заканчив") || it.startsWith("полож")
         }
         val hasObject = set.any {
             it.startsWith("звон") || it.startsWith("сеанс") || it.startsWith("связ") ||
-                it.startsWith("трубк") || it.startsWith("помощник") || it.startsWith("голос")
+                it.startsWith("трубк") || it.startsWith("помощник") || it.startsWith("голос") ||
+                it.startsWith("разговор") || it.startsWith("чат") || it.startsWith("бесед") ||
+                it.startsWith("диалог") || it.startsWith("сесси")
         }
-        return (hasOff && hasJarvis) || (hasOff && hasObject)
+        if (hasOff && hasJarvis) return true
+        if (hasOff && hasObject) return true
+        val core = words.filter { it !in hangupFillers }
+        return core.isNotEmpty() && core.all { it in hangupSelfOnly }
     }
 
     private val YES_WORDS = setOf("да", "ага", "конечно", "верно", "точно", "подтверждаю", "подходит", "ок", "окей", "yes", "yeah", "sure", "ok", "okay")

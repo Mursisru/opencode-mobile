@@ -9,7 +9,8 @@ import kotlin.math.sqrt
 /**
  * Energy VAD for the Jarvis call. In [Mode.listening] it keeps a short pre-roll, starts an
  * utterance after sustained speech over an adaptive noise floor and ends it on silence. In
- * [Mode.speaking] it watches for a louder sustained voice as a barge-in signal.
+ * [Mode.speaking] it records a nearby voice above the assistant echo level as an utterance
+ * candidate without interrupting playback; the coordinator only acts on stop/end phrases.
  */
 class JarvisVad(
     private val chunkMs: Int = 20,
@@ -18,13 +19,13 @@ class JarvisVad(
     private val silenceMs: Int = 650,
     private val maxUtteranceMs: Int = 20_000,
     private val minUtteranceMs: Int = 350,
-    private val bargeInMs: Int = 180,
+    private val voiceStartMs: Int = 180,
+    private val speakingSilenceMs: Int = 450,
 ) {
     enum class Mode { off, listening, speaking, busy }
 
     sealed interface Event {
         data class Utterance(val pcm: ByteArray) : Event
-        data object BargeIn : Event
     }
 
     private var mode = Mode.off
@@ -36,9 +37,13 @@ class JarvisVad(
     private var speechMs = 0
     private var silenceRunMs = 0
     private var utteranceMs = 0
-    private var loudMs = 0
-    private var bargeLatched = false
     private var noiseFloor = 0.0
+    private var speakingActive = false
+    private var speakingLoudMs = 0
+    private var speakingUtteranceMs = 0
+    private var speakingSpeechMs = 0
+    private var speakingSilenceRunMs = 0
+    private var speakingUtterance = ByteArrayOutputStream()
 
     val currentMode: Mode get() = mode
 
@@ -50,11 +55,15 @@ class JarvisVad(
         speechMs = 0
         silenceRunMs = 0
         utteranceMs = 0
-        loudMs = 0
         utterance = ByteArrayOutputStream()
         preRoll.clear()
         preRollSpanMs = 0
-        if (next != Mode.speaking) bargeLatched = false
+        speakingActive = false
+        speakingLoudMs = 0
+        speakingUtteranceMs = 0
+        speakingSpeechMs = 0
+        speakingSilenceRunMs = 0
+        speakingUtterance = ByteArrayOutputStream()
     }
 
     /** Feeds one chunk of mono PCM16 samples (only the first [count] are read). */
@@ -65,7 +74,7 @@ class JarvisVad(
         val events = ArrayList<Event>(1)
         when (mode) {
             Mode.listening -> feedListening(chunk, level, events)
-            Mode.speaking -> feedSpeaking(level, events, assistantLevel)
+            Mode.speaking -> feedSpeaking(chunk, level, events, assistantLevel)
             else -> {}
         }
         return events
@@ -123,21 +132,58 @@ class JarvisVad(
         }
     }
 
-    private fun feedSpeaking(level: Double, events: MutableList<Event>, assistantLevel: Float) {
-        if (bargeLatched) return
+    private fun speakingThreshold(assistantLevel: Float): Double {
         // Self-echo guard: while the assistant speaks, the phone's speaker leaks into the mic.
-        // Raise the barge-in threshold above the expected echo of the current playback level
-        // (reverse of VoiceAudioLevels' normalized level scale), so only a real nearby voice
-        // interrupts; hardware/noise-suppressor AEC handles the rest.
+        // Keep the candidate threshold above the expected echo of the current playback level
+        // (reverse of VoiceAudioLevels' normalized level scale).
         val echoRms = if (assistantLevel > 0.02f) {
             32767.0 * 10.0.pow((assistantLevel.toDouble() * 36.0 - 48.0) / 20.0)
         } else 0.0
-        val threshold = maxOf(1400.0, noiseFloor * 4.0 + 400.0, echoRms * 0.95 + 350.0).coerceAtMost(24000.0)
-        if (level > threshold) loudMs += chunkMs else loudMs = maxOf(0, loudMs - chunkMs)
-        if (loudMs >= bargeInMs) {
-            loudMs = 0
-            bargeLatched = true
-            events += Event.BargeIn
+        return maxOf(1400.0, noiseFloor * 4.0 + 400.0, echoRms * 0.95 + 350.0).coerceAtMost(24000.0)
+    }
+
+    private fun feedSpeaking(chunk: ShortArray, level: Double, events: MutableList<Event>, assistantLevel: Float) {
+        val threshold = speakingThreshold(assistantLevel)
+        if (!speakingActive) {
+            preRoll.addLast(chunk)
+            preRollSpanMs += chunkMs
+            while (preRollSpanMs > preRollMs && preRoll.isNotEmpty()) {
+                preRoll.removeFirst()
+                preRollSpanMs -= chunkMs
+            }
+            if (level > threshold) speakingLoudMs += chunkMs else speakingLoudMs = maxOf(0, speakingLoudMs - chunkMs)
+            if (speakingLoudMs < voiceStartMs) return
+            speakingActive = true
+            speakingUtterance = ByteArrayOutputStream()
+            speakingUtteranceMs = 0
+            for (buffered in preRoll) {
+                writePcm(speakingUtterance, buffered)
+                speakingUtteranceMs += chunkMs
+            }
+            speakingSpeechMs = maxOf(speakingLoudMs, chunkMs)
+            speakingSilenceRunMs = 0
+            preRoll.clear()
+            preRollSpanMs = 0
+            return
+        }
+        writePcm(speakingUtterance, chunk)
+        speakingUtteranceMs += chunkMs
+        if (level > threshold * 0.85) {
+            speakingSilenceRunMs = 0
+            speakingSpeechMs += chunkMs
+        } else {
+            speakingSilenceRunMs += chunkMs
+        }
+        val longEnough = speakingUtteranceMs >= minUtteranceMs && speakingSpeechMs >= 200
+        if ((longEnough && speakingSilenceRunMs >= speakingSilenceMs) || speakingUtteranceMs >= maxUtteranceMs) {
+            val pcm = speakingUtterance.toByteArray()
+            speakingActive = false
+            speakingLoudMs = 0
+            speakingUtterance = ByteArrayOutputStream()
+            speakingUtteranceMs = 0
+            speakingSpeechMs = 0
+            speakingSilenceRunMs = 0
+            if (longEnough && pcm.isNotEmpty()) events += Event.Utterance(pcm)
         }
     }
 

@@ -2,6 +2,10 @@ package ai.opencode.feature.voice
 
 import ai.opencode.core.sharing.FileDirectory
 import ai.opencode.core.sharing.SharedKey
+import ai.opencode.feature.voice.jarvis.JarvisGroqModel
+import ai.opencode.feature.voice.jarvis.JarvisSileroVoice
+import ai.opencode.feature.voice.jarvis.JarvisSttEngine
+import ai.opencode.feature.voice.jarvis.JarvisVadSilence
 
 /**
  * The voice-typed shared keys, declared here because their value types belong to Voice.
@@ -17,6 +21,13 @@ object VoiceSharedKeys {
 
     /** Settings › Voice › Model: Jarvis (the paired computer's OpenCode Jarvis plugin) instead of a cloud voice engine. */
     val jarvisVoiceSelected = SharedKey.appStorage("jarvis-voice-selected", false)
+
+    /** Phone-adapted Jarvis settings in Settings › Voice: STT mode/model, Silero voice, VAD pause, wake word. */
+    val jarvisSttEngine = SharedKey.appStorage("jarvis-stt-engine", JarvisSttEngine.default)
+    val jarvisGroqModel = SharedKey.appStorage("jarvis-groq-model", JarvisGroqModel.default)
+    val jarvisSileroVoice = SharedKey.appStorage("jarvis-silero-voice", JarvisSileroVoice.default)
+    val jarvisVadSilence = SharedKey.appStorage("jarvis-vad-silence", JarvisVadSilence.default)
+    val jarvisWakeEnabled = SharedKey.appStorage("jarvis-wake-enabled", true)
 
     /** The provider a server brokers calls on (Voice Provider). Defaults to OpenAI. */
     val serverVoiceProvider = SharedKey.appStorage("server-voice-provider", ServerVoiceProvider.openAI)

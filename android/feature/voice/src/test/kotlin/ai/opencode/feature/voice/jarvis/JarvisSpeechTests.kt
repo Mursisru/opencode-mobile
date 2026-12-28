@@ -116,8 +116,25 @@ class JarvisSpeechTests {
         assertTrue(JarvisSpeech.isHangupPhrase("Джарвис, выключись"))
         assertTrue(JarvisSpeech.isHangupPhrase("Заверши звонок"))
         assertTrue(JarvisSpeech.isHangupPhrase("Положи трубку, пожалуйста"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Заверши разговор"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Заверши разговор, пожалуйста"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Джарвис, заверши чат"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Завершись"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Завершись, пожалуйста"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Закончи разговор"))
+        assertTrue(JarvisSpeech.isHangupPhrase("Заверши сессию"))
         assertFalse(JarvisSpeech.isHangupPhrase("Выключи свет в комнате"))
+        assertFalse(JarvisSpeech.isHangupPhrase("Заверши задачу"))
+        assertFalse(JarvisSpeech.isHangupPhrase("Остановись"))
         assertFalse(JarvisSpeech.isHangupPhrase("Как завершить звонок в приложении?"))
+        assertFalse(JarvisSpeech.isHangupPhrase("Как завершить разговор?"))
+    }
+
+    @Test
+    fun speechPartsUsesSelectedSileroVoice() {
+        val parts = JarvisSpeech.speechParts("Привет, Джарвис.", sileroVoice = "aidar")
+        assertEquals("aidar", parts.single().voice)
+        assertEquals("eugene", JarvisSpeech.speechParts("Привет, Джарвис.").single().voice)
     }
 
     @Test

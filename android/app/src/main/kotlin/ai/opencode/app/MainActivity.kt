@@ -53,6 +53,7 @@ import ai.opencode.feature.drawer.HomeFeature
 import ai.opencode.feature.drawer.SessionKeyboardShortcutHandler
 import ai.opencode.feature.drawer.SessionKeyboardShortcutHost
 import ai.opencode.feature.system.SessionWindowTarget
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -170,14 +171,19 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
         followAppearanceNightMode()
         // A recreated activity already handled its launch intent.
         if (savedInstanceState == null) handle(intent)
-        // Jarvis call model changes turn the wake-word listener on or off right away.
+        // Jarvis call model + wake-word settings turn the wake listener on or off right away.
         lifecycleScope.launch {
-            shared(VoiceSharedKeys.jarvisVoiceSelected).flow.collect {
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    maybeRequestWakeMic()
-                    syncJarvisWake()
+            combine(
+                shared(VoiceSharedKeys.jarvisVoiceSelected).flow,
+                shared(VoiceSharedKeys.jarvisWakeEnabled).flow,
+            ) { selected, wakeEnabled -> selected && wakeEnabled }
+                .distinctUntilChanged()
+                .collect {
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        maybeRequestWakeMic()
+                        syncJarvisWake()
+                    }
                 }
-            }
         }
     }
 
@@ -206,7 +212,7 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
     }
 
     private fun maybeRequestWakeMic() {
-        if (!shared(VoiceSharedKeys.jarvisVoiceSelected).value) return
+        if (!shared(VoiceSharedKeys.jarvisVoiceSelected).value || !shared(VoiceSharedKeys.jarvisWakeEnabled).value) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return
         if (wakeMicRequested) return
         wakeMicRequested = true
@@ -214,7 +220,7 @@ class MainActivity : ComponentActivity(), SessionKeyboardShortcutHost {
     }
 
     private fun syncJarvisWake() {
-        val enabled = shared(VoiceSharedKeys.jarvisVoiceSelected).value
+        val enabled = shared(VoiceSharedKeys.jarvisVoiceSelected).value && shared(VoiceSharedKeys.jarvisWakeEnabled).value
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (enabled && granted) JarvisWakeService.start(this) else JarvisWakeService.stop(this)
     }

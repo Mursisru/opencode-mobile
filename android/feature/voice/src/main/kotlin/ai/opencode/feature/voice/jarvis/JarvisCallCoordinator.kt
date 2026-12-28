@@ -65,7 +65,9 @@ sealed interface JarvisCallEvent {
 /**
  * Runs one Jarvis voice call on the phone against the paired computer's `jarvis` plugin:
  * AudioRecord + VAD -> `transcribe` -> `ask`, SSE `session.text.*`/`execution.*` -> phrase
- * captions -> inline `speak` audio, with barge-in, stop words, voice questions and auto-listen.
+ * captions -> inline `speak` audio. Ordinary speech never barges in: while the assistant
+ * speaks/works, only stop commands ("стоп", "остановись", ...) interrupt and completion
+ * commands ("заверши разговор", "заверши чат", "завершись", ...) end the call.
  */
 class JarvisCallCoordinator(
     private val server: OpenCodeServer,
@@ -75,6 +77,7 @@ class JarvisCallCoordinator(
     private val context: Context,
     private val scope: CoroutineScope,
     private val levels: VoiceAudioLevels,
+    private val options: JarvisCallOptions = JarvisCallOptions(),
 ) {
     private var savedAudioMode: Int? = null
     private var savedSpeakerphone: Boolean? = null
@@ -127,15 +130,15 @@ class JarvisCallCoordinator(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > SYNTH_CACHE_LIMIT
     }
     private val parts = HashMap<String, PartState>()
-    private val vad = JarvisVad()
+    private val vad = JarvisVad(silenceMs = options.vadSilence.ms)
 
     private class PartState {
         val buffer = JarvisSpeech.PhraseBuffer()
         var text: String = ""
     }
 
-    private class SpeechWork(val phrase: JarvisPhrase) {
-        val segments: List<JarvisSpeechSegment> = JarvisSpeech.speechParts(phrase.raw)
+    private inner class SpeechWork(val phrase: JarvisPhrase) {
+        val segments: List<JarvisSpeechSegment> = JarvisSpeech.speechParts(phrase.raw, options.sileroVoice.rawValue)
         val audio: List<CompletableDeferred<ByteArray?>> = List(segments.size) { CompletableDeferred() }
     }
 
@@ -169,7 +172,7 @@ class JarvisCallCoordinator(
             emitEvent(JarvisCallEvent.AssistantPhrase(GREETING))
             try {
                 try {
-                    val said = jarvisSpeak(server, directory, GREETING, "silero", "eugene")
+                    val said = jarvisSpeak(server, directory, GREETING, "silero", options.sileroVoice.rawValue)
                     AppLog.voice.notice { "Jarvis call greeting ok chars=${GREETING.length} audio=${said.audioBase64.length} ms=${said.ms}" }
                     if (!ended && said.audioBase64.isNotEmpty()) {
                         playWav(Base64.decode(said.audioBase64, Base64.DEFAULT))
@@ -241,7 +244,7 @@ class JarvisCallCoordinator(
 
     // Same audio route as the native voice call: voice-communication mode on the loudspeaker
     // (unless a headset is connected), so the platform echo canceller can cancel our own TTS
-    // from the microphone instead of it being detected as a user barge-in.
+    // from the microphone and ordinary speech is never mistaken for a voice command.
     private fun enterCallAudio() {
         val manager = context.getSystemService(AudioManager::class.java) ?: return
         runCatching {
@@ -459,7 +462,7 @@ class JarvisCallCoordinator(
     // Synthesizes ahead of playback in arrival order: while one phrase is playing, the next
     // segments (including later English sentences after Piper startup) are already being made.
     // Without this, each Piper sentence left a multi-second silence that invited accidental
-    // barge-in ("Повтори") and dropped the rest of the reply.
+    // noise and dropped the rest of the reply.
     private fun pumpSynthesis() {
         if (ended) return
         synthJobs.removeAll { !it.isActive }
@@ -546,7 +549,7 @@ class JarvisCallCoordinator(
             if (segment.engine == "piper") {
                 try {
                     val fallback = JarvisSpeech.transliterateLatinRu(segment.text)
-                    jarvisSpeak(server, directory, fallback, "silero", "eugene")
+                    jarvisSpeak(server, directory, fallback, "silero", options.sileroVoice.rawValue)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (fallbackError: Exception) {
@@ -777,11 +780,11 @@ class JarvisCallCoordinator(
                         for (event in vad.feed(samples, read, assistant)) {
                             when (event) {
                                 is JarvisVad.Event.Utterance -> {
+                                    val duringSpeech = mode == JarvisVad.Mode.speaking
                                     captureMode = JarvisVad.Mode.busy
                                     val pcm = event.pcm
-                                    scope.launch(Dispatchers.Main) { onUtterance(pcm) }
+                                    scope.launch(Dispatchers.Main) { onUtterance(pcm, duringSpeech) }
                                 }
-                                JarvisVad.Event.BargeIn -> scope.launch(Dispatchers.Main) { onBargeIn() }
                             }
                         }
                     }
@@ -806,52 +809,73 @@ class JarvisCallCoordinator(
         }
     }
 
-    private fun onBargeIn() {
-        if (ended) return
-        if (_ui.value.phase != Phase.speaking) return
-        AppLog.voice.notice { "Jarvis barge-in" }
-        stopAssistant(interrupt = true)
-    }
-
-    private fun onUtterance(pcm: ByteArray) {
+    private fun onUtterance(pcm: ByteArray, duringSpeech: Boolean = false) {
         if (ended) return
         captureMode = JarvisVad.Mode.busy
-        _ui.update { it.copy(phase = Phase.transcribing, error = null) }
-        AppLog.voice.notice { "Jarvis utterance ms=${pcm.size / 32}" }
+        val busy = duringSpeech || replyPending || awaitingAnswer ||
+            _ui.value.phase == Phase.speaking || _ui.value.phase == Phase.thinking ||
+            _ui.value.phase == Phase.transcribing
+        if (!busy) {
+            _ui.update { it.copy(phase = Phase.transcribing, error = null) }
+        }
+        AppLog.voice.notice {
+            if (duringSpeech) "Jarvis speech candidate ms=${pcm.size / 32}"
+            else "Jarvis utterance ms=${pcm.size / 32}"
+        }
         turnJob?.cancel()
         turnJob = scope.launch {
             val text = try {
                 val wav = JarvisVad.pcm16ToWav(pcm)
                 val encoded = Base64.encodeToString(wav, Base64.NO_WRAP)
-                val result = jarvisTranscribe(server, directory, encoded, "audio/wav", "ru", "auto")
+                val result = jarvisTranscribe(
+                    server,
+                    directory,
+                    encoded,
+                    "audio/wav",
+                    "ru",
+                    options.sttEngine.rawValue,
+                    options.groqModel.rawValue,
+                )
                 result.text.trim()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
                 AppLog.voice.error { "Jarvis transcribe failed: ${error.javaClass.simpleName}" }
-                _ui.update { it.copy(error = error.message?.take(120)) }
-                resumeAfterFailure()
+                if (busy) {
+                    restoreCaptureAfterBusyUtterance()
+                } else {
+                    _ui.update { it.copy(error = error.message?.take(120)) }
+                    resumeAfterFailure()
+                }
                 return@launch
             }
             if (ended) return@launch
             AppLog.voice.notice { "Jarvis heard chars=${text.length}" }
             if (text.isEmpty()) {
-                resumeAfterFailure()
+                if (busy) restoreCaptureAfterBusyUtterance() else resumeAfterFailure()
                 return@launch
             }
-            emitEvent(JarvisCallEvent.UserTranscript(text))
             if (JarvisSpeech.isHangupPhrase(text)) {
                 AppLog.voice.notice { "Jarvis hangup phrase" }
+                emitEvent(JarvisCallEvent.UserTranscript(text))
                 hangupByVoice()
                 return@launch
             }
             if (JarvisSpeech.isStopPhrase(text)) {
                 AppLog.voice.notice { "Jarvis stop phrase" }
+                emitEvent(JarvisCallEvent.UserTranscript(text))
                 handleLocalStop()
+                return@launch
+            }
+            if (duringSpeech) {
+                // No voice barge-in: only stop/end commands act while the assistant speaks.
+                AppLog.voice.notice { "Jarvis utterance ignored while busy (no barge-in)" }
+                restoreCaptureAfterBusyUtterance()
                 return@launch
             }
             val question = pendingQuestion
             if (awaitingAnswer && question != null) {
+                emitEvent(JarvisCallEvent.UserTranscript(text))
                 val option = JarvisSpeech.matchOption(text, question.labels)
                 _ui.update { it.copy(userText = text, phase = Phase.thinking, error = null) }
                 pendingQuestion = null
@@ -879,16 +903,13 @@ class JarvisCallCoordinator(
                 captureMode = JarvisVad.Mode.listening
                 return@launch
             }
-            if (replyPending) {
-                // The user spoke while the assistant was still working: interrupt the old turn
-                // and send this as the new request (steer).
-                AppLog.voice.notice { "Jarvis steer while working" }
-                replyPending = false
-                stopSpeakingLocally()
-                pendingQuestion = null
-                awaitingAnswer = false
-                scope.launch { runCatching { jarvisInterrupt(server, directory, sessionID) } }
+            if (replyPending || _ui.value.phase == Phase.speaking) {
+                // No voice barge-in: only stop/end commands act while the assistant is busy.
+                AppLog.voice.notice { "Jarvis utterance ignored while busy (no barge-in)" }
+                restoreCaptureAfterBusyUtterance()
+                return@launch
             }
+            emitEvent(JarvisCallEvent.UserTranscript(text))
             _ui.update {
                 it.copy(userText = text, phase = Phase.thinking, caption = "", previousCaption = "", question = null, error = null)
             }
@@ -901,7 +922,7 @@ class JarvisCallCoordinator(
                     AppLog.voice.error { "Jarvis ask returned false" }
                     resumeAfterFailure()
                 } else {
-                    // Keep listening while the assistant works so "стоп" and steering work.
+                    // Keep listening while the assistant works so "стоп" and completion commands work.
                     captureMode = JarvisVad.Mode.listening
                 }
             } catch (cancel: CancellationException) {
@@ -911,6 +932,16 @@ class JarvisCallCoordinator(
                 _ui.update { it.copy(error = error.message?.take(120)) }
                 resumeAfterFailure()
             }
+        }
+    }
+
+    /** Restores the VAD mode after a busy-time utterance that was not a stop/end command. */
+    private fun restoreCaptureAfterBusyUtterance() {
+        if (ended) return
+        captureMode = if (_ui.value.phase == Phase.speaking) {
+            JarvisVad.Mode.speaking
+        } else {
+            JarvisVad.Mode.listening
         }
     }
 
