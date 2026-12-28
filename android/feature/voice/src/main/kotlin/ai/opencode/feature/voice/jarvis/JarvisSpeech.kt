@@ -180,7 +180,7 @@ object JarvisSpeech {
             val clean = whitespace.replace(group.text, " ").trim()
             if (clean.isEmpty()) continue
             if (group.lang == "ru") {
-                out += JarvisSpeechSegment("ru", "silero", sileroVoice, normalizeNumbersRu(clean))
+                out += JarvisSpeechSegment("ru", "silero", sileroVoice, normalizeNumbersRu(spellCyrillicAbbreviations(clean)))
             } else {
                 out += JarvisSpeechSegment("en", "piper", "ryan", clean)
             }
@@ -335,6 +335,31 @@ object JarvisSpeech {
         'o' to "о", 'p' to "п", 'q' to "к", 'r' to "р", 's' to "с", 't' to "т", 'u' to "у",
         'v' to "в", 'w' to "в", 'x' to "кс", 'y' to "и", 'z' to "з",
     )
+
+    // Silero glues spaced letters into one fast burst; a period gives each letter a pause.
+    private const val LETTER_PAUSE = ". "
+    private val CYRILLIC_LETTERS: Map<Char, String> = mapOf(
+        'а' to "а", 'б' to "бэ", 'в' to "вэ", 'г' to "гэ", 'д' to "дэ", 'е' to "е", 'ё' to "ё",
+        'ж' to "жэ", 'з' to "зэ", 'и' to "и", 'й' to "и краткое", 'к' to "ка", 'л' to "эл",
+        'м' to "эм", 'н' to "эн", 'о' to "о", 'п' to "пэ", 'р' to "эр", 'с' to "эс", 'т' to "тэ",
+        'у' to "у", 'ф' to "эф", 'х' to "ха", 'ц' to "цэ", 'ч' to "че", 'ш' to "ша", 'щ' to "ща",
+        'ъ' to "твёрдый знак", 'ы' to "ы", 'ь' to "мягкий знак", 'э' to "э", 'ю' to "ю", 'я' to "я",
+    )
+    private val CYRILLIC_ABBREV_SKIP = setOf(
+        "ДА", "НЕТ", "ЧТО", "ЭТО", "ЭТА", "ЭТИ", "ЭТОТ", "ТАК", "КАК", "ТАМ", "ТУТ", "ВОТ",
+        "УЖЕ", "ЕЩЁ", "ВСЕ", "ВСЁ", "МЫ", "ВЫ", "ТЫ", "ОН", "ОНА", "ОНИ", "ИЛИ", "НО",
+        "ПРИВЕТ", "ПОКА", "МИР", "ВУЗ", "ЗАГС", "МИД", "МХАТ", "ТАСС", "РАН", "СПА", "РОСТ",
+        "КОД", "ЧАТ", "ФАЙЛ", "ТЕКСТ",
+    )
+    private val cyrillicAbbrev = Regex("(?<![\\p{L}\\p{N}_-])[А-ЯЁ]{2,5}(?![\\p{L}\\p{N}_-])")
+
+    private fun spellCyrillicAbbreviations(text: String): String =
+        cyrillicAbbrev.replace(text) { match ->
+            val token = match.value
+            if (token in CYRILLIC_ABBREV_SKIP) token
+            else token.map { CYRILLIC_LETTERS[it.lowercaseChar()] ?: it.toString() }.joinToString(LETTER_PAUSE)
+        }
+
     private val latinToken = Regex("""[A-Za-z]+(?:['’][A-Za-z]+)*(?:-[A-Za-z]+(?:['’][A-Za-z]+)*)*""")
 
     private fun latinWordToRu(raw: String): String {
@@ -344,7 +369,7 @@ object JarvisSpeech {
         LATIN_WORDS[word]?.let { return it }
         if (word.length == 1) return LATIN_LETTERS[word[0]] ?: word
         if (rawToken.length == word.length && rawToken.all { it.isUpperCase() } && word.length in 2..5) {
-            return word.map { LATIN_LETTERS[it] ?: it.toString() }.joinToString(" ")
+            return word.map { LATIN_LETTERS[it] ?: it.toString() }.joinToString(LETTER_PAUSE)
         }
         if (word.length > 2 && word.endsWith('e') && word[word.length - 2] !in "aeiouy") {
             word = word.dropLast(1)
