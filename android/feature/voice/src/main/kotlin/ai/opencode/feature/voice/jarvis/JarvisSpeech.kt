@@ -336,8 +336,9 @@ object JarvisSpeech {
         'v' to "в", 'w' to "в", 'x' to "кс", 'y' to "и", 'z' to "з",
     )
 
-    // Silero glues spaced letters into one fast burst; a period gives each letter a pause.
-    private const val LETTER_PAUSE = ". "
+    // Silero glues spaced letters into one fast burst; a comma gives a short, clear pause
+    // without the long sentence pauses a period adds.
+    private const val LETTER_PAUSE = ", "
     private val CYRILLIC_LETTERS: Map<Char, String> = mapOf(
         'а' to "а", 'б' to "бэ", 'в' to "вэ", 'г' to "гэ", 'д' to "дэ", 'е' to "е", 'ё' to "ё",
         'ж' to "жэ", 'з' to "зэ", 'и' to "и", 'й' to "и краткое", 'к' to "ка", 'л' to "эл",

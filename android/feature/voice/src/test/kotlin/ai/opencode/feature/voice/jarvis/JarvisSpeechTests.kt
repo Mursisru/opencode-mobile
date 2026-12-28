@@ -56,9 +56,9 @@ class JarvisSpeechTests {
         val latin = JarvisSpeech.speechParts("Проверь XYZ и ФСБ.")
         assertEquals(1, latin.size)
         assertEquals("ru", latin[0].lang)
-        assertEquals("Проверь икс. уай. зед и эф. эс. бэ.", latin[0].text)
+        assertEquals("Проверь икс, уай, зед и эф, эс, бэ.", latin[0].text)
         val cyr = JarvisSpeech.speechParts("Передай в МВД, ЦРУ и ВВП.")
-        assertEquals("Передай в эм. вэ. дэ, цэ. эр. у и вэ. вэ. пэ.", cyr[0].text)
+        assertEquals("Передай в эм, вэ, дэ, цэ, эр, у и вэ, вэ, пэ.", cyr[0].text)
         val caps = JarvisSpeech.speechParts("ЭТО ВСЁ.")
         assertEquals("ЭТО ВСЁ.", caps[0].text)
     }
