@@ -41,6 +41,8 @@ data class CaptionTarget(
     val text: String,
     /** Still streaming: the last word may be cut mid-word. */
     val isLive: Boolean = false,
+    /** Monotonic milliseconds when the caption appeared; 0 means always shown (live/call note). */
+    val shownAtMs: Long = 0,
 )
 
 /**
@@ -240,7 +242,7 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
                 }
         }
 
-        data class Caption(val id: String, val role: VoiceTranscriptTail.Role, val text: String)
+        data class Caption(val id: String, val role: VoiceTranscriptTail.Role, val text: String, val shownAtMs: Long = 0)
 
         data class PendingWork(
             val callID: String,
@@ -543,7 +545,9 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
         val captionTargets: List<CaptionTarget>
             get() {
                 val targets = callNote?.let { mutableListOf(CaptionTarget(id = "call-note", isUser = false, text = callNoteDisplayText(it))) } ?: mutableListOf()
-                targets += captions.takeLast(2 * CaptionReveal.maxLines).map { CaptionTarget(id = it.id, isUser = it.role == VoiceTranscriptTail.Role.user, text = it.text) }
+                targets += captions.takeLast(2 * CaptionReveal.maxLines).map {
+                    CaptionTarget(id = it.id, isUser = it.role == VoiceTranscriptTail.Role.user, text = it.text, shownAtMs = it.shownAtMs)
+                }
                 val progress = sessionDelegator.progressCaption
                 if (liveAssistantText.isNotEmpty()) {
                     // The settled caption reuses this ID, so its words don't appear twice.
@@ -1368,11 +1372,12 @@ class VoiceFeature : Reducer<VoiceFeature.State, VoiceFeature.Action> {
     }
 
     private fun upsertCaption(state: State, id: String, role: VoiceTranscriptTail.Role, text: String): State {
+        val shownAt = if (state.jarvis) dependency(Clock).now().inWholeMilliseconds else 0L
         val index = state.captions.indexOfFirst { it.id == id }
         val captions = if (index >= 0) {
-            state.captions.toMutableList().also { it[index] = it[index].copy(text = text) }
+            state.captions.toMutableList().also { it[index] = it[index].copy(text = text, shownAtMs = shownAt) }
         } else {
-            (state.captions + State.Caption(id = id, role = role, text = text)).takeLast(VoiceTranscriptRecord.maxLogLines)
+            (state.captions + State.Caption(id = id, role = role, text = text, shownAtMs = shownAt)).takeLast(VoiceTranscriptRecord.maxLogLines)
         }
         return state.copy(captions = captions)
     }

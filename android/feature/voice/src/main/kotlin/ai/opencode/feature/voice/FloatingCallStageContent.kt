@@ -2,6 +2,7 @@ package ai.opencode.feature.voice
 
 import ai.opencode.core.R as CoreR
 import ai.opencode.core.motion.rememberReduceMotion
+import ai.opencode.core.sharing.shared
 import ai.opencode.core.store.observe
 import ai.opencode.core.ui.OpenCodeIcon
 import ai.opencode.core.ui.OpenCodeTextStyles
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.derivedStateOf
@@ -261,6 +263,14 @@ private fun smooth(low: Float, high: Float, value: Float): Float {
 private fun transcriptNow(): Double = System.nanoTime() / 1e9
 
 /**
+ * Captions that are still on screen at [nowMs]: live lines and call notes (shownAtMs 0) stay;
+ * timed lines disappear after [hideMs] (0 keeps every line, the whole transcript).
+ */
+internal fun visibleCaptionTargets(targets: List<CaptionTarget>, hideMs: Long, nowMs: Long): List<CaptionTarget> =
+    if (hideMs <= 0L) targets
+    else targets.filter { it.shownAtMs <= 0L || it.shownAtMs + hideMs > nowMs }
+
+/**
  * The call so far, you and the agent, newest at the bottom: the column is anchored to the bottom
  * and older lines rise out under a fade. The agent's words arrive one by one as they stream
  * ([CaptionWordRenderer]). It never scrolls, so a vertical drag anywhere moves the sheet.
@@ -269,6 +279,10 @@ private fun transcriptNow(): Double = System.nanoTime() / 1e9
 fun FloatingCallTranscript(store: VoiceStoreOf, modifier: Modifier = Modifier) {
     val reduceMotion = rememberReduceMotion()
     val targets by store.observe { it.captionTargets }
+    val jarvis by store.observe { it.jarvis }
+    val captionHide by remember { shared(VoiceSharedKeys.jarvisCaptionHide).flow }.collectAsState()
+    val hideMs = if (jarvis) captionHide.seconds * 1000L else 0L
+    var captionNowMs by remember { mutableDoubleStateOf(transcriptNow() * 1000.0) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     // Opening onto a call in progress shows what's there from the first frame.
     var reveal by remember {
@@ -277,6 +291,27 @@ fun FloatingCallTranscript(store: VoiceStoreOf, modifier: Modifier = Modifier) {
     }
     var now by remember { mutableDoubleStateOf(transcriptNow()) }
     val queueChanged = remember { Channel<Unit>(Channel.CONFLATED) }
+
+    // Jarvis captions fade out after the phone's "subtitle time"; the stored transcript stays whole.
+    LaunchedEffect(targets, hideMs) {
+        if (hideMs <= 0L) {
+            captionNowMs = transcriptNow() * 1000.0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val nowMs = transcriptNow() * 1000.0
+            captionNowMs = nowMs
+            val next = targets.asSequence()
+                .mapNotNull { target -> target.shownAtMs.takeIf { it > 0L }?.plus(hideMs) }
+                .filter { it > nowMs }
+                .minOrNull() ?: break
+            delay((next - nowMs).toLong().coerceAtLeast(16L))
+        }
+    }
+    val visibleTargets = remember(targets, captionNowMs, hideMs) {
+        visibleCaptionTargets(targets, hideMs, captionNowMs.toLong())
+    }
+    val hiddenByTime = hideMs > 0L && targets.any { it.shownAtMs > 0L } && visibleTargets.isEmpty()
 
     val animationEnd = reveal.lastReveal + CaptionWordRenderer.duration
     val isActive = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
@@ -304,16 +339,16 @@ fun FloatingCallTranscript(store: VoiceStoreOf, modifier: Modifier = Modifier) {
             }
         }
     }
-    val synced = remember { mutableStateOf(targets) }
-    LaunchedEffect(targets) {
-        if (synced.value == targets) return@LaunchedEffect
-        synced.value = targets
-        reveal = reveal.sync(targets)
+    val synced = remember { mutableStateOf(visibleTargets) }
+    LaunchedEffect(visibleTargets) {
+        if (synced.value == visibleTargets) return@LaunchedEffect
+        synced.value = visibleTargets
+        reveal = reveal.sync(visibleTargets)
         queueChanged.trySend(Unit)
     }
 
     // A line takes space from its first word, so lines still queued behind another leave no gap.
-    val lines = reveal.lines.filter { it.revealedAt.isNotEmpty() }.takeLast(16)
+    val lines = if (hiddenByTime) emptyList() else reveal.lines.filter { it.revealedAt.isNotEmpty() }.takeLast(16)
     Box(
         modifier
             .clipToBounds()
@@ -346,7 +381,7 @@ fun FloatingCallTranscript(store: VoiceStoreOf, modifier: Modifier = Modifier) {
                 },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (lines.isEmpty()) {
+            if (lines.isEmpty() && !hiddenByTime) {
                 Text(stringResource(R.string.voice_transcript_empty), style = OpenCodeTextStyles.body, color = OpenCodeTheme.colors.secondaryText)
             }
             for (line in lines) {

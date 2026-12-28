@@ -201,4 +201,10 @@
     <string name="voice_jarvis_wake_mic_on">Turn on microphone</string>
     <string name="voice_jarvis_wake_mic_off_title">Jarvis microphone is off</string>
     <string name="voice_jarvis_wake_mic_off_text">Tap to listen for “Jarvis” again</string>
+    <string name="voice_jarvis_speech_unavailable">Speech recognition is unavailable on this phone.</string>
+    <string name="voice_jarvis_speech_mic_denied">Allow microphone access to recognise speech.</string>
+    <string name="voice_jarvis_speech_language_unavailable">Speech recognition for this language is unavailable. Choose another recognition language or install the offline language pack.</string>
+    <string name="voice_jarvis_speech_network">Speech recognition needs a network connection.</string>
+    <string name="voice_jarvis_speech_audio">Couldn’t read the audio for speech recognition.</string>
+    <string name="voice_jarvis_speech_failed">Speech recognition failed (%1$d).</string>
 </resources>

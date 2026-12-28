@@ -30,14 +30,12 @@ import ai.opencode.feature.voice.VoiceProvider
 import ai.opencode.feature.voice.VoiceRoute
 import ai.opencode.feature.voice.VoiceServerChoice
 import ai.opencode.feature.voice.VoiceSharedKeys
-import ai.opencode.feature.voice.jarvis.JarvisGroqModel
+import ai.opencode.feature.voice.jarvis.JarvisCaptionHide
 import ai.opencode.feature.voice.jarvis.JarvisSileroVoice
-import ai.opencode.feature.voice.jarvis.JarvisSttEngine
+import ai.opencode.feature.voice.jarvis.JarvisSttLanguage
 import ai.opencode.feature.voice.jarvis.JarvisVadSilence
+import ai.opencode.feature.voice.jarvis.JarvisVolume
 import ai.opencode.feature.voice.voiceFailureDisplayText
-import ai.opencode.server.live.jarvisGroqKeyClear
-import ai.opencode.server.live.jarvisGroqKeySet
-import ai.opencode.server.live.jarvisGroqKeyStatus
 import ai.opencode.server.CachedHomeSnapshot
 import ai.opencode.server.OpenCodeClient
 import ai.opencode.server.OpenCodeServer
@@ -61,9 +59,6 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
         val keyVerificationError: String? = null,
         val previewingVoice: CallVoice? = null,
         val previewError: String? = null,
-        val jarvisGroqKeyConfigured: Boolean? = null,
-        val jarvisGroqKeyBusy: Boolean = false,
-        val jarvisGroqKeyError: String? = null,
     ) {
         val serverVoiceSupportByServer: Map<String, ServerVoiceSupport> get() = shared(VoiceSharedKeys.serverVoiceSupportByServer).value
         val savedServer: OpenCodeServer? get() = shared(ServerSharedKeys.savedServer).value
@@ -79,12 +74,12 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
         val voiceModeEnabled: Boolean get() = shared(SharedKeys.voiceModeEnabled).value
         val voiceEngine: VoiceEngine get() = shared(VoiceSharedKeys.voiceEngine).value
         val jarvisVoiceSelected: Boolean get() = shared(VoiceSharedKeys.jarvisVoiceSelected).value
-        val jarvisSttEngine: JarvisSttEngine get() = shared(VoiceSharedKeys.jarvisSttEngine).value
-        val jarvisGroqModel: JarvisGroqModel get() = shared(VoiceSharedKeys.jarvisGroqModel).value
+        val jarvisSttLanguage: JarvisSttLanguage get() = shared(VoiceSharedKeys.jarvisSttLanguage).value
         val jarvisSileroVoice: JarvisSileroVoice get() = shared(VoiceSharedKeys.jarvisSileroVoice).value
         val jarvisVadSilence: JarvisVadSilence get() = shared(VoiceSharedKeys.jarvisVadSilence).value
+        val jarvisCaptionHide: JarvisCaptionHide get() = shared(VoiceSharedKeys.jarvisCaptionHide).value
+        val jarvisVolume: JarvisVolume get() = shared(VoiceSharedKeys.jarvisVolume).value
         val jarvisWakeEnabled: Boolean get() = shared(VoiceSharedKeys.jarvisWakeEnabled).value
-        val jarvisDirectory: String? get() = connectedServer?.let { cachedHomeSnapshots[it.persistenceID]?.snapshot?.defaultDirectory }
         val callVoice: CallVoice get() = shared(VoiceSharedKeys.callVoice).value
         val raiseToTalk: Boolean get() = shared(SharedKeys.raiseToTalk).value
         val openAIAPIKey: String? get() = shared(SharedKeys.openAIAPIKey).value
@@ -166,17 +161,12 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
         data class VoiceDelegatorChoiceChanged(val choice: VoiceDelegatorChoice) : Action
         data object DelegatorPageAppeared : Action
         data class DelegatorSessionsLoaded(val sessions: List<OpenCodeSession>) : Action
-        data class JarvisSttEngineChanged(val engine: JarvisSttEngine) : Action
-        data class JarvisGroqModelChanged(val model: JarvisGroqModel) : Action
+        data class JarvisSttLanguageChanged(val language: JarvisSttLanguage) : Action
         data class JarvisSileroVoiceChanged(val voice: JarvisSileroVoice) : Action
         data class JarvisVadSilenceChanged(val silence: JarvisVadSilence) : Action
+        data class JarvisCaptionHideChanged(val hide: JarvisCaptionHide) : Action
+        data class JarvisVolumeChanged(val volume: JarvisVolume) : Action
         data class JarvisWakeEnabledChanged(val enabled: Boolean) : Action
-        data object JarvisKeyStatusRefresh : Action
-        data class JarvisKeyStatusLoaded(val configured: Boolean) : Action
-        data class JarvisKeyStatusFailed(val message: String?) : Action
-        data class JarvisKeySaveRequested(val key: String) : Action
-        data object JarvisKeyClearRequested : Action
-        data class JarvisKeyResult(val configured: Boolean? = null, val error: String? = null) : Action
     }
 
     internal sealed interface CancelID {
@@ -326,12 +316,8 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
             }
         }
         is Action.DelegatorSessionsLoaded -> Reduced(state.copy(sessions = action.sessions))
-        is Action.JarvisSttEngineChanged -> {
-            if (state.jarvisSttEngine != action.engine) shared(VoiceSharedKeys.jarvisSttEngine).set(action.engine)
-            Reduced(state)
-        }
-        is Action.JarvisGroqModelChanged -> {
-            if (state.jarvisGroqModel != action.model) shared(VoiceSharedKeys.jarvisGroqModel).set(action.model)
+        is Action.JarvisSttLanguageChanged -> {
+            if (state.jarvisSttLanguage != action.language) shared(VoiceSharedKeys.jarvisSttLanguage).set(action.language)
             Reduced(state)
         }
         is Action.JarvisSileroVoiceChanged -> {
@@ -342,82 +328,18 @@ class VoiceSettingsFeature : Reducer<VoiceSettingsFeature.State, VoiceSettingsFe
             if (state.jarvisVadSilence != action.silence) shared(VoiceSharedKeys.jarvisVadSilence).set(action.silence)
             Reduced(state)
         }
+        is Action.JarvisCaptionHideChanged -> {
+            if (state.jarvisCaptionHide != action.hide) shared(VoiceSharedKeys.jarvisCaptionHide).set(action.hide)
+            Reduced(state)
+        }
+        is Action.JarvisVolumeChanged -> {
+            if (state.jarvisVolume != action.volume) shared(VoiceSharedKeys.jarvisVolume).set(action.volume)
+            Reduced(state)
+        }
         is Action.JarvisWakeEnabledChanged -> {
             if (state.jarvisWakeEnabled != action.enabled) shared(VoiceSharedKeys.jarvisWakeEnabled).set(action.enabled)
             Reduced(state)
         }
-        Action.JarvisKeyStatusRefresh -> {
-            val server = state.connectedServer
-            if (server == null) {
-                Reduced(state.copy(jarvisGroqKeyConfigured = null, jarvisGroqKeyError = null))
-            } else {
-                val directory = state.jarvisDirectory
-                Reduced(state.copy(jarvisGroqKeyError = null), Effect.run<Action> { send ->
-                    try {
-                        val result = jarvisGroqKeyStatus(server, directory)
-                        send(Action.JarvisKeyStatusLoaded(result.configured))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        send(Action.JarvisKeyStatusFailed(error.message))
-                    }
-                })
-            }
-        }
-        is Action.JarvisKeyStatusLoaded -> Reduced(
-            state.copy(jarvisGroqKeyConfigured = action.configured, jarvisGroqKeyError = null),
-        )
-        is Action.JarvisKeyStatusFailed -> Reduced(
-            state.copy(jarvisGroqKeyError = action.message ?: localized(R.string.settings_voice_jarvis_key_error)),
-        )
-        is Action.JarvisKeySaveRequested -> {
-            val key = action.key.trim()
-            val server = state.connectedServer
-            when {
-                key.isEmpty() -> Reduced(state.copy(jarvisGroqKeyError = localized(R.string.settings_voice_jarvis_key_empty)))
-                server == null -> Reduced(state.copy(jarvisGroqKeyError = localized(R.string.settings_voice_jarvis_key_error)))
-                else -> {
-                    val directory = state.jarvisDirectory
-                    Reduced(state.copy(jarvisGroqKeyBusy = true, jarvisGroqKeyError = null), Effect.run<Action> { send ->
-                        try {
-                            val result = jarvisGroqKeySet(server, directory, key)
-                            if (result.ok) send(Action.JarvisKeyResult(configured = result.configured))
-                            else send(Action.JarvisKeyResult(error = localized(R.string.settings_voice_jarvis_key_error)))
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            send(Action.JarvisKeyResult(error = error.message ?: localized(R.string.settings_voice_jarvis_key_error)))
-                        }
-                    })
-                }
-            }
-        }
-        Action.JarvisKeyClearRequested -> {
-            val server = state.connectedServer
-            if (server == null) {
-                Reduced(state.copy(jarvisGroqKeyError = localized(R.string.settings_voice_jarvis_key_error)))
-            } else {
-                val directory = state.jarvisDirectory
-                Reduced(state.copy(jarvisGroqKeyBusy = true, jarvisGroqKeyError = null), Effect.run<Action> { send ->
-                    try {
-                        val result = jarvisGroqKeyClear(server, directory)
-                        if (result.ok) send(Action.JarvisKeyResult(configured = result.configured))
-                        else send(Action.JarvisKeyResult(error = localized(R.string.settings_voice_jarvis_key_error)))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        send(Action.JarvisKeyResult(error = error.message ?: localized(R.string.settings_voice_jarvis_key_error)))
-                    }
-                })
-            }
-        }
-        is Action.JarvisKeyResult -> Reduced(
-            state.copy(
-                jarvisGroqKeyBusy = false,
-                jarvisGroqKeyConfigured = if (action.error == null && action.configured != null) action.configured else state.jarvisGroqKeyConfigured,
-                jarvisGroqKeyError = action.error,
-            ),
-        )
     }
 
     private fun apiKeyEdited(state: State, rawValue: String): Reduced<State, Action> {

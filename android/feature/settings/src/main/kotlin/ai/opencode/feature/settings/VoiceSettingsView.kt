@@ -1,6 +1,5 @@
 package ai.opencode.feature.settings
 
-import ai.opencode.core.R as CoreR
 import ai.opencode.core.experiments.ExperimentalFeature
 import ai.opencode.core.experiments.key
 import ai.opencode.core.motion.rememberReduceMotion
@@ -10,12 +9,10 @@ import ai.opencode.core.store.StoreOf
 import ai.opencode.core.store.observe
 import ai.opencode.core.store.scope
 import ai.opencode.core.strings.localized
-import ai.opencode.core.ui.OpenCodeAlertDialog
 import ai.opencode.core.ui.OpenCodeErrorText
 import ai.opencode.core.ui.OpenCodeIcon
 import ai.opencode.core.ui.OpenCodeRadius
 import ai.opencode.core.ui.OpenCodeTextStyles
-import ai.opencode.core.ui.OpenCodeTextField
 import ai.opencode.core.ui.OpenCodeTheme
 import ai.opencode.core.ui.SFSymbol
 import ai.opencode.core.ui.openCodeTapTarget
@@ -30,10 +27,11 @@ import ai.opencode.feature.voice.VoiceRoute
 import ai.opencode.feature.voice.VoiceServerChoice
 import ai.opencode.feature.voice.VoiceCallSoundPack
 import ai.opencode.feature.voice.VoiceSharedKeys
-import ai.opencode.feature.voice.jarvis.JarvisGroqModel
+import ai.opencode.feature.voice.jarvis.JarvisCaptionHide
 import ai.opencode.feature.voice.jarvis.JarvisSileroVoice
-import ai.opencode.feature.voice.jarvis.JarvisSttEngine
+import ai.opencode.feature.voice.jarvis.JarvisSttLanguage
 import ai.opencode.feature.voice.jarvis.JarvisVadSilence
+import ai.opencode.feature.voice.jarvis.JarvisVolume
 import ai.opencode.server.ServerSharedKeys
 import ai.opencode.core.motion.MotionPresence
 import ai.opencode.core.motion.MotionRole
@@ -62,15 +60,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,7 +79,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -108,10 +102,11 @@ internal fun rememberVoiceSharedRevision(): Any {
         remember { shared(SharedKeys.voiceModeEnabled).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.voiceEngine).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.jarvisVoiceSelected).flow }.collectAsState().value,
-        remember { shared(VoiceSharedKeys.jarvisSttEngine).flow }.collectAsState().value,
-        remember { shared(VoiceSharedKeys.jarvisGroqModel).flow }.collectAsState().value,
+        remember { shared(VoiceSharedKeys.jarvisSttLanguage).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.jarvisSileroVoice).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.jarvisVadSilence).flow }.collectAsState().value,
+        remember { shared(VoiceSharedKeys.jarvisCaptionHide).flow }.collectAsState().value,
+        remember { shared(VoiceSharedKeys.jarvisVolume).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.jarvisWakeEnabled).flow }.collectAsState().value,
         remember { shared(VoiceSharedKeys.callVoice).flow }.collectAsState().value,
         remember { shared(SharedKeys.raiseToTalk).flow }.collectAsState().value,
@@ -167,15 +162,6 @@ fun VoiceSettingsView(store: SettingsStore) {
     }
     val keySource = state.keySource
     LaunchedEffect(keySource) { voice.send(VoiceSettingsFeature.Action.RouteChanged) }
-    val jarvisServerID = state.connectedServer?.persistenceID
-    LaunchedEffect(state.voiceModeEnabled, state.jarvisVoiceSelected, jarvisServerID) {
-        if (state.voiceModeEnabled && state.jarvisVoiceSelected) {
-            voice.send(VoiceSettingsFeature.Action.JarvisKeyStatusRefresh)
-        }
-    }
-    var jarvisKeyDialog by remember { mutableStateOf(false) }
-    var jarvisKeyDraft by remember { mutableStateOf("") }
-    var jarvisRemoveDialog by remember { mutableStateOf(false) }
     val showsRaiseToTalk = remember { ai.opencode.core.dependencies.dependency(ai.opencode.feature.voice.RaiseToEarClient).isSupported() }
     val callSetupHeader = stringResource(R.string.settings_voice_call_setup_header)
     val callsHeader = stringResource(R.string.settings_voice_calls_header)
@@ -183,24 +169,34 @@ fun VoiceSettingsView(store: SettingsStore) {
     val jarvisSetupDescription = stringResource(R.string.settings_voice_jarvis_setup_description)
     val jarvisHeader = stringResource(R.string.settings_voice_jarvis_header)
     val jarvisDescription = stringResource(R.string.settings_voice_jarvis_section_description)
-    val jarvisSttOptions = listOf(
-        SettingsMenuOption(JarvisSttEngine.auto, jarvisSttLabel(JarvisSttEngine.auto)),
-        SettingsMenuOption(JarvisSttEngine.groq, jarvisSttLabel(JarvisSttEngine.groq)),
-        SettingsMenuOption(JarvisSttEngine.whisper, jarvisSttLabel(JarvisSttEngine.whisper)),
-    )
-    val jarvisGroqOptions = listOf(
-        SettingsMenuOption(JarvisGroqModel.turbo, jarvisGroqModelLabel(JarvisGroqModel.turbo)),
-        SettingsMenuOption(JarvisGroqModel.largeV3, jarvisGroqModelLabel(JarvisGroqModel.largeV3)),
+    val jarvisSttLanguageOptions = listOf(
+        SettingsMenuOption(JarvisSttLanguage.russian, jarvisSttLanguageLabel(JarvisSttLanguage.russian)),
+        SettingsMenuOption(JarvisSttLanguage.english, jarvisSttLanguageLabel(JarvisSttLanguage.english)),
+        SettingsMenuOption(JarvisSttLanguage.system, jarvisSttLanguageLabel(JarvisSttLanguage.system)),
     )
     val jarvisVoiceOptions = listOf(
         SettingsMenuOption(JarvisSileroVoice.eugene, jarvisVoiceLabel(JarvisSileroVoice.eugene)),
         SettingsMenuOption(JarvisSileroVoice.aidar, jarvisVoiceLabel(JarvisSileroVoice.aidar)),
+    )
+    val jarvisVolumeOptions = listOf(
+        SettingsMenuOption(JarvisVolume.low, jarvisVolumeLabel(JarvisVolume.low)),
+        SettingsMenuOption(JarvisVolume.medium, jarvisVolumeLabel(JarvisVolume.medium)),
+        SettingsMenuOption(JarvisVolume.high, jarvisVolumeLabel(JarvisVolume.high)),
     )
     val jarvisSilenceOptions = listOf(
         SettingsMenuOption(JarvisVadSilence.fast, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.fast.ms)),
         SettingsMenuOption(JarvisVadSilence.normal, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.normal.ms)),
         SettingsMenuOption(JarvisVadSilence.relaxed, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.relaxed.ms)),
         SettingsMenuOption(JarvisVadSilence.patient, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.patient.ms)),
+        SettingsMenuOption(JarvisVadSilence.slow, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.slow.ms)),
+        SettingsMenuOption(JarvisVadSilence.verySlow, stringResource(R.string.settings_voice_jarvis_ms, JarvisVadSilence.verySlow.ms)),
+    )
+    val jarvisCaptionOptions = listOf(
+        SettingsMenuOption(JarvisCaptionHide.off, jarvisCaptionLabel(JarvisCaptionHide.off)),
+        SettingsMenuOption(JarvisCaptionHide.five, jarvisCaptionLabel(JarvisCaptionHide.five)),
+        SettingsMenuOption(JarvisCaptionHide.eight, jarvisCaptionLabel(JarvisCaptionHide.eight)),
+        SettingsMenuOption(JarvisCaptionHide.fifteen, jarvisCaptionLabel(JarvisCaptionHide.fifteen)),
+        SettingsMenuOption(JarvisCaptionHide.thirty, jarvisCaptionLabel(JarvisCaptionHide.thirty)),
     )
 
     SettingsPageScaffold(title = stringResource(R.string.settings_voice_title), store = store) {
@@ -300,64 +296,40 @@ fun VoiceSettingsView(store: SettingsStore) {
             }
         }
         if (state.voiceModeEnabled && state.jarvisVoiceSelected) {
-            val keyError = state.jarvisGroqKeyError
             settingsSection(
                 key = "jarvis",
                 header = jarvisHeader,
                 description = jarvisDescription,
-                footer = {
-                    if (keyError != null) SettingsFooterText(keyError)
-                    SettingsFooterText(stringResource(R.string.settings_voice_jarvis_footer))
-                },
+                footer = { SettingsFooterText(stringResource(R.string.settings_voice_jarvis_footer)) },
             ) {
-                SettingsMenuRow(
-                    title = stringResource(R.string.settings_voice_jarvis_stt),
-                    value = jarvisSttLabel(state.jarvisSttEngine),
-                    selection = state.jarvisSttEngine,
-                    sections = listOf(null to jarvisSttOptions),
-                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisSttEngineChanged(it)) },
-                )
-                if (state.jarvisSttEngine != JarvisSttEngine.whisper) {
-                    SettingsDivider()
-                    SettingsMenuRow(
-                        title = stringResource(R.string.settings_voice_jarvis_groq_model),
-                        value = jarvisGroqModelLabel(state.jarvisGroqModel),
-                        selection = state.jarvisGroqModel,
-                        sections = listOf(null to jarvisGroqOptions),
-                        onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisGroqModelChanged(it)) },
-                    )
-                }
-                SettingsDivider()
                 SettingsValueRow(
-                    title = stringResource(R.string.settings_voice_jarvis_key),
-                    value = when {
-                        state.jarvisGroqKeyBusy -> stringResource(R.string.settings_voice_jarvis_key_busy)
-                        state.jarvisGroqKeyConfigured == true -> stringResource(R.string.settings_voice_jarvis_key_configured)
-                        state.jarvisGroqKeyConfigured == false -> stringResource(R.string.settings_voice_jarvis_key_missing)
-                        else -> stringResource(R.string.settings_voice_jarvis_key_checking)
-                    },
+                    title = stringResource(R.string.settings_voice_jarvis_stt),
+                    value = stringResource(R.string.settings_voice_jarvis_stt_android),
                 )
                 SettingsDivider()
-                SettingsButtonRow(
-                    title = stringResource(
-                        if (state.jarvisGroqKeyConfigured == true) R.string.settings_voice_jarvis_key_change
-                        else R.string.settings_voice_jarvis_key_set,
-                    ),
-                    onClick = {
-                        jarvisKeyDraft = ""
-                        jarvisKeyDialog = true
-                    },
-                    enabled = !state.jarvisGroqKeyBusy && state.connectedServer != null,
+                SettingsMenuRow(
+                    title = stringResource(R.string.settings_voice_jarvis_stt_language),
+                    value = jarvisSttLanguageLabel(state.jarvisSttLanguage),
+                    selection = state.jarvisSttLanguage,
+                    sections = listOf(null to jarvisSttLanguageOptions),
+                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisSttLanguageChanged(it)) },
                 )
-                if (state.jarvisGroqKeyConfigured == true) {
-                    SettingsDivider()
-                    SettingsButtonRow(
-                        title = stringResource(R.string.settings_voice_jarvis_key_remove),
-                        onClick = { jarvisRemoveDialog = true },
-                        destructive = true,
-                        enabled = !state.jarvisGroqKeyBusy,
-                    )
-                }
+                SettingsDivider()
+                SettingsMenuRow(
+                    title = stringResource(R.string.settings_voice_jarvis_silence),
+                    value = stringResource(R.string.settings_voice_jarvis_ms, state.jarvisVadSilence.ms),
+                    selection = state.jarvisVadSilence,
+                    sections = listOf(null to jarvisSilenceOptions),
+                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisVadSilenceChanged(it)) },
+                )
+                SettingsDivider()
+                SettingsMenuRow(
+                    title = stringResource(R.string.settings_voice_jarvis_captions),
+                    value = jarvisCaptionLabel(state.jarvisCaptionHide),
+                    selection = state.jarvisCaptionHide,
+                    sections = listOf(null to jarvisCaptionOptions),
+                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisCaptionHideChanged(it)) },
+                )
                 SettingsDivider()
                 SettingsMenuRow(
                     title = stringResource(R.string.settings_voice_jarvis_voice),
@@ -368,11 +340,11 @@ fun VoiceSettingsView(store: SettingsStore) {
                 )
                 SettingsDivider()
                 SettingsMenuRow(
-                    title = stringResource(R.string.settings_voice_jarvis_silence),
-                    value = stringResource(R.string.settings_voice_jarvis_ms, state.jarvisVadSilence.ms),
-                    selection = state.jarvisVadSilence,
-                    sections = listOf(null to jarvisSilenceOptions),
-                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisVadSilenceChanged(it)) },
+                    title = stringResource(R.string.settings_voice_jarvis_volume),
+                    value = jarvisVolumeLabel(state.jarvisVolume),
+                    selection = state.jarvisVolume,
+                    sections = listOf(null to jarvisVolumeOptions),
+                    onSelect = { voice.send(VoiceSettingsFeature.Action.JarvisVolumeChanged(it)) },
                 )
                 SettingsDivider()
                 SettingsToggleRow(
@@ -416,77 +388,14 @@ fun VoiceSettingsView(store: SettingsStore) {
             SettingsRow(stringResource(R.string.settings_voice_call_history), symbol = null) { store.send(SettingsFeature.Action.PagePushed(SettingsPage.CallHistory)) }
         }
     }
-    if (jarvisKeyDialog) {
-        OpenCodeAlertDialog(
-            onDismissRequest = { if (!state.jarvisGroqKeyBusy) jarvisKeyDialog = false },
-            title = { Text(stringResource(R.string.settings_voice_jarvis_key_dialog_title)) },
-            text = {
-                Column {
-                    Text(stringResource(R.string.settings_voice_jarvis_key_dialog_body))
-                    OpenCodeTextField(
-                        value = jarvisKeyDraft,
-                        onValueChange = { jarvisKeyDraft = it },
-                        placeholder = "gsk_…",
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val key = jarvisKeyDraft.trim()
-                        jarvisKeyDraft = ""
-                        jarvisKeyDialog = false
-                        voice.send(VoiceSettingsFeature.Action.JarvisKeySaveRequested(key))
-                    },
-                    enabled = jarvisKeyDraft.isNotBlank() && !state.jarvisGroqKeyBusy,
-                ) { Text(stringResource(CoreR.string.common_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    jarvisKeyDraft = ""
-                    jarvisKeyDialog = false
-                }) { Text(stringResource(CoreR.string.common_cancel)) }
-            },
-        )
-    }
-    if (jarvisRemoveDialog) {
-        OpenCodeAlertDialog(
-            onDismissRequest = { if (!state.jarvisGroqKeyBusy) jarvisRemoveDialog = false },
-            title = { Text(stringResource(R.string.settings_voice_jarvis_key_remove_title)) },
-            text = { Text(stringResource(R.string.settings_voice_jarvis_key_remove_body)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        jarvisRemoveDialog = false
-                        voice.send(VoiceSettingsFeature.Action.JarvisKeyClearRequested)
-                    },
-                    enabled = !state.jarvisGroqKeyBusy,
-                ) { Text(stringResource(R.string.settings_voice_jarvis_key_remove), color = OpenCodeTheme.colors.destructive) }
-            },
-            dismissButton = {
-                TextButton(onClick = { jarvisRemoveDialog = false }) { Text(stringResource(CoreR.string.common_cancel)) }
-            },
-        )
-    }
 }
 
 @Composable
-private fun jarvisSttLabel(engine: JarvisSttEngine): String = stringResource(
-    when (engine) {
-        JarvisSttEngine.auto -> R.string.settings_voice_jarvis_stt_auto
-        JarvisSttEngine.groq -> R.string.settings_voice_jarvis_stt_groq
-        JarvisSttEngine.whisper -> R.string.settings_voice_jarvis_stt_whisper
-    },
-)
-
-@Composable
-private fun jarvisGroqModelLabel(model: JarvisGroqModel): String = stringResource(
-    when (model) {
-        JarvisGroqModel.turbo -> R.string.settings_voice_jarvis_groq_model_turbo
-        JarvisGroqModel.largeV3 -> R.string.settings_voice_jarvis_groq_model_large
+private fun jarvisSttLanguageLabel(language: JarvisSttLanguage): String = stringResource(
+    when (language) {
+        JarvisSttLanguage.russian -> R.string.settings_voice_jarvis_stt_language_ru
+        JarvisSttLanguage.english -> R.string.settings_voice_jarvis_stt_language_en
+        JarvisSttLanguage.system -> R.string.settings_voice_jarvis_stt_language_system
     },
 )
 
@@ -497,6 +406,20 @@ private fun jarvisVoiceLabel(voice: JarvisSileroVoice): String = stringResource(
         JarvisSileroVoice.aidar -> R.string.settings_voice_jarvis_voice_aidar
     },
 )
+
+@Composable
+private fun jarvisVolumeLabel(volume: JarvisVolume): String = stringResource(
+    when (volume) {
+        JarvisVolume.low -> R.string.settings_voice_jarvis_volume_low
+        JarvisVolume.medium -> R.string.settings_voice_jarvis_volume_medium
+        JarvisVolume.high -> R.string.settings_voice_jarvis_volume_high
+    },
+)
+
+@Composable
+private fun jarvisCaptionLabel(hide: JarvisCaptionHide): String =
+    if (hide == JarvisCaptionHide.off) stringResource(R.string.settings_voice_jarvis_captions_off)
+    else stringResource(R.string.settings_voice_jarvis_seconds, hide.seconds)
 
 @Composable
 private fun KeyRow(state: VoiceSettingsFeature.State, reduceMotion: Boolean, onTap: () -> Unit) {

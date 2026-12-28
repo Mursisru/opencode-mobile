@@ -11,7 +11,6 @@ import ai.opencode.server.live.jarvisPing
 import ai.opencode.server.live.jarvisQuestionReply
 import ai.opencode.server.live.jarvisServerEvents
 import ai.opencode.server.live.jarvisSpeak
-import ai.opencode.server.live.jarvisTranscribe
 import ai.opencode.server.live.jarvisVoiceState
 import android.content.Context
 import android.media.AudioAttributes
@@ -64,8 +63,8 @@ sealed interface JarvisCallEvent {
 
 /**
  * Runs one Jarvis voice call on the phone against the paired computer's `jarvis` plugin:
- * AudioRecord + VAD -> `transcribe` -> `ask`, SSE `session.text.*`/`execution.*` -> phrase
- * captions -> inline `speak` audio. Ordinary speech never barges in: while the assistant
+ * AudioRecord + VAD -> built-in Android speech recognition -> `ask`, SSE
+ * `session.text.*`/`execution.*` -> phrase captions -> inline `speak` audio. Ordinary speech never barges in: while the assistant
  * speaks/works, only stop commands ("стоп", "остановись", ...) interrupt and completion
  * commands ("заверши разговор", "заверши чат", "завершись", ...) end the call.
  */
@@ -78,6 +77,7 @@ class JarvisCallCoordinator(
     private val scope: CoroutineScope,
     private val levels: VoiceAudioLevels,
     private val options: JarvisCallOptions = JarvisCallOptions(),
+    private val transcriber: JarvisTranscriber = AndroidSpeechTranscriber(context),
 ) {
     private var savedAudioMode: Int? = null
     private var savedSpeakerphone: Boolean? = null
@@ -653,6 +653,7 @@ class JarvisCallCoordinator(
             return
         }
         currentPlayer = player
+        runCatching { player.setVolume(options.volume.level, options.volume.level) }
         val wav = parseWav(bytes)
         val levelJob = if (wav != null) {
             scope.launch {
@@ -825,18 +826,8 @@ class JarvisCallCoordinator(
         turnJob?.cancel()
         turnJob = scope.launch {
             val text = try {
-                val wav = JarvisVad.pcm16ToWav(pcm)
-                val encoded = Base64.encodeToString(wav, Base64.NO_WRAP)
-                val result = jarvisTranscribe(
-                    server,
-                    directory,
-                    encoded,
-                    "audio/wav",
-                    "ru",
-                    options.sttEngine.rawValue,
-                    options.groqModel.rawValue,
-                )
-                result.text.trim()
+                // Built-in Android speech recognition on the phone's captured PCM.
+                transcriber.transcribe(pcm, options.sttLanguage.resolvedTag())
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

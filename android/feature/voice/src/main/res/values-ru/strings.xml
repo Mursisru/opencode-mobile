@@ -205,4 +205,10 @@
     <string name="voice_jarvis_wake_mic_on">Включить микрофон</string>
     <string name="voice_jarvis_wake_mic_off_title">Микрофон Джарвиса выключен</string>
     <string name="voice_jarvis_wake_mic_off_text">Нажмите, чтобы снова слушать «Джарвис»</string>
+    <string name="voice_jarvis_speech_unavailable">Распознавание речи недоступно на этом телефоне.</string>
+    <string name="voice_jarvis_speech_mic_denied">Разрешите доступ к микрофону для распознавания речи.</string>
+    <string name="voice_jarvis_speech_language_unavailable">Распознавание речи для этого языка недоступно. Выберите другой язык распознавания или установите офлайн-пакет языка.</string>
+    <string name="voice_jarvis_speech_network">Для распознавания речи нужно подключение к сети.</string>
+    <string name="voice_jarvis_speech_audio">Не удалось прочитать аудио для распознавания речи.</string>
+    <string name="voice_jarvis_speech_failed">Не удалось распознать речь (%1$d).</string>
 </resources>
